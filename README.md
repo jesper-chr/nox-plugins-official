@@ -1,0 +1,44 @@
+# Official plugins for Nox
+
+Nox is a desktop app for working with many Claude Code sessions. A plugin is a panel in it that somebody made. The ones
+in this repository are under **Browse** in Nox: Settings, Plugins.
+
+| Folder | What it shows |
+| --- | --- |
+| [github-pipeline](plugins/github-pipeline) | The pipelines of your repository, a line for each branch |
+
+## Add yours
+
+1. In Nox: Settings, Plugins, "New plugin…". The folder that it makes has a `README.md` with all that a plugin can do.
+2. Put the folder in `plugins/` here. Its name is the `"id"` in `plugin.json`.
+3. Fill in `plugin.json`: next to what the guide asks for, `"description"` and `"author"`, which is your name on GitHub.
+4. Add a `preview.png` of the panel, at most 1 MB and 2000 × 4000 pixels.
+5. Run `npm run build`, which needs Node 24 and nothing else, and open a pull request.
+
+Every pull request is checked automatically, and then somebody reads the plugin before it is merged. So keep the code
+readable: no minified files.
+
+For an update, change the files and raise `"version"`. Nox installs it by itself. When it wants to see or do more than
+before, Nox asks each user first, and they keep the old version until they agree.
+
+## What a plugin has to keep to
+
+- It says in its description what it does, and asks for no more than that needs.
+- At most 100 files and 10 MB. The kinds of files are in [scripts/check.ts](scripts/check.ts).
+- It brings everything itself. Nox lets no plugin load anything from the internet.
+
+## Something wrong with a plugin?
+
+Open an issue. A plugin that does harm goes in `blocked.json`, and Nox then turns it off for everybody who has it. The
+address says where it came from:
+
+```json
+[{ "address": "github.com/owner/repository", "reason": "One line that users get to read" }]
+```
+
+One from this repository has the address `github.com/jesper-chr/nox-plugins-official/<id>`.
+
+## How it works
+
+`npm run build` checks all plugins and makes `site/`: an `index.json`, and every file under its SHA-256. GitHub Pages
+serves it after each merge. Nox downloads from there and compares size and SHA-256 of every file.

@@ -1,0 +1,46 @@
+# Checks every pull request, and serves what is on main to every Nox.
+name: site
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # To compare the versions of the plugins with those that are there now.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm test
+      # An environment variable and no text in the command, because parts of an event can come from anybody.
+      - run: if [ -n "$SINCE" ]; then node scripts/build.ts --since "$SINCE"; else node scripts/build.ts; fi
+        env:
+          SINCE: ${{ github.event.pull_request.base.sha }}
+      - if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+  publish:
+    if: github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,392 @@
+<!doctype html>
+<style>
+  * { box-sizing: border-box }
+  body { padding: 6px }
+  p { margin: 0; overflow-wrap: anywhere }
+  #note { padding: 4px 6px 10px }
+  #log-in { margin: 0 6px }
+  button.line, button.job { display: flex; align-items: center; width: 100%; background: none; text-align: left }
+  button.line { flex-wrap: wrap; gap: 2px 8px; height: 32px; padding: 3px 8px 5px }
+  button.job { gap: 8px; height: 24px; padding: 0 8px; font-size: 12px }
+  button.line:hover, button.job:hover { background: var(--hover); filter: none }
+  .line[aria-expanded='true'], .job[aria-expanded='true'] { background: var(--row) }
+  .line:focus-visible, .job:focus-visible { outline-offset: -2px }
+
+  .sign { flex: none; width: 12px; text-align: center; line-height: 16px; color: var(--muted) }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .line .name { font: 12px/16px var(--mono-font) }
+  .time { flex: none; font: 12px/16px var(--mono-font); font-variant-numeric: tabular-nums }
+  .other .name, .other .time, .job .time, .steps, .muted { color: var(--muted) }
+  [data-state='failure'] > .sign, [data-state='failure'] > .time { color: var(--danger) }
+  [data-state='success'] > .sign { color: var(--done) }
+  [data-state='running'] > .sign { color: var(--accent) }
+
+  /* A piece is as wide as its job usually takes, and filled as far as it got. */
+  .track { display: flex; align-items: center; gap: 2px; width: 100%; height: 6px }
+  .piece { position: relative; min-width: 2px; height: 6px; background: var(--line) }
+  .piece i { display: block; height: 100% }
+  /* Passed is quieter than the rest, because it needs nobody. */
+  .piece[data-state='success'] i { background: color-mix(in srgb, var(--done) 70%, var(--surface)) }
+  .piece[data-state='running'] i { background: var(--accent) }
+  .piece[data-state='failure'] i { background: var(--danger) }
+  .piece[data-state='skipped'] { height: 1px }
+  /* Taller, so that you also find it without its colour. */
+  .track .piece[data-state='failure'] { height: 10px }
+
+  .column { display: flex; flex: none; align-items: center; width: var(--column); height: 8px }
+  .column .piece { height: 8px }
+  .column .piece[data-state='skipped'] { height: 1px }
+  .stop { position: absolute; top: 50%; padding-left: 2px; transform: translateY(-50%); color: var(--text); font: 12px/1 var(--mono-font) }
+
+  .more { padding: 6px 0 12px }
+  .more p { padding: 0 8px 2px }
+  .broke { color: var(--danger) }
+  .jobs { padding: 6px 0 8px }
+  .steps { margin: 0; padding: 0 8px 6px; list-style: none; font-size: 12px }
+  .steps li { display: flex; align-items: center; gap: 8px; height: 20px }
+  .steps .piece { height: 4px; background: none }
+  .open { margin: 0 8px; padding: 3px 8px; font-size: 12px }
+
+  /* Too narrow for a bar beside a name: the bar goes under it, as in the closed lines. */
+  @media (max-width: 310px) {
+    button.job { flex-wrap: wrap; gap: 2px 8px; height: 32px; padding: 2px 8px 4px }
+    .job .column { order: 1; margin-right: calc(100% - var(--column)) }
+    .steps .column { display: none }
+  }
+</style>
+
+<p id="note" class="muted">Looking for a pipeline…</p>
+<main id="lines"></main>
+<button id="log-in" hidden>Log in…</button>
+
+<script src="./choose.js"></script>
+<script src="./progress.js"></script>
+<script>
+  // While nothing runs, and while something does. Milliseconds. Nox allows 60 requests a minute: with all of these there
+  // are at most 45, and those for what is done, which are asked once.
+  const IDLE_MS = 20_000
+  const BUSY_MS = 6_000
+  /** How old the jobs of a line that isn't open, and isn't the one that the panel is about, may get. */
+  const OTHERS_MS = 17_000
+  const MAX_LINES = 5
+  /** How long a pipeline that went well stays, before a panel that opened by itself closes. */
+  const DONE_MS = 30_000
+  const SIGNS = { running: '●', waiting: '○', success: '✓', failure: '✗', skipped: '–' }
+
+  const $ = (id) => document.getElementById(id)
+  let repository = null
+  let github = null
+  /** The name of the user on GitHub. */
+  let me = null
+  /** The id of the run that we last saw running, and when we first saw that that one was done. */
+  let seen = null
+  let doneAt = 0
+  /** It went well, so the panel can close soon. */
+  let wentWell = false
+  let timer
+  /** Goes up when the answer to an older question no longer matters. */
+  let round = 0
+  /** Of each run that is shown or compared with: its jobs, when we asked, and whether they can still change. */
+  let known = new Map()
+
+  /** The runs that are shown, and each with its `jobs` and how long it usually takes. */
+  let lines = []
+  /** The line (lineOf) and the name of the job that are open. One of each, so that the panel stays short. */
+  let openLine = null
+  let openJob = null
+  let drawn = ''
+  /** What changes each second, without making the lines again. */
+  let live = []
+
+  function say(text, canLogIn = false) {
+    $('note').textContent = text
+    $('note').hidden = false
+    $('log-in').hidden = !canLogIn
+    lines = []
+    draw()
+  }
+
+  // textContent and not innerHTML: anybody can name a branch, a commit or a job.
+  function make(tag, className, text = '') {
+    return Object.assign(document.createElement(tag), { className, textContent: text })
+  }
+
+  function named(text) {
+    const name = make('span', 'name', text)
+    name.title = text
+    return name
+  }
+
+  function liveText(className, read) {
+    const element = make('span', className)
+    live.push((now) => { element.textContent = read(now) })
+    return element
+  }
+
+  function button(className, state, key, isOpen, toggle) {
+    const element = make('button', className)
+    element.dataset.state = state
+    element.dataset.key = key
+    if (isOpen !== null) element.setAttribute('aria-expanded', isOpen)
+    element.addEventListener('click', toggle)
+    return element
+  }
+
+  /** The piece of a job. `find` gives the job as it is now. */
+  function piece(find) {
+    const element = make('span', 'piece')
+    element.dataset.state = stateOf(find())
+    const fill = make('i', '')
+    live.push((now) => { fill.style.width = `${partOf(find(), now) * 100}%` })
+    element.append(fill)
+    return element
+  }
+
+  const usually = (job) => (job.usual === null ? '' : `, usually ${clock(job.usual)}`)
+
+  function lineRow(line, find) {
+    const { run, jobs } = line
+    const key = lineOf(run)
+    const isOpen = openLine === key
+    const state = stateOf(run)
+    const row = button(isYours(run, repository, me) ? 'line' : 'line other', state, `line ${key}`, isOpen, () => {
+      openLine = isOpen ? null : key
+      openJob = null
+      draw()
+    })
+    const track = make('span', 'track')
+    const widths = widthsOf(jobs)
+    for (const [i, job] of jobs.entries()) {
+      const part = piece(() => find().jobs[i])
+      part.style.flex = `${widths[i]} 0 0`
+      part.title = `${job.name}: ${job.conclusion ?? stateOf(job)}${usually(job)}`
+      track.append(part)
+    }
+    // Nothing to compare with, and GitHub doesn't know the jobs yet.
+    if (!jobs.length) {
+      const empty = make('span', 'piece')
+      empty.style.flex = '1'
+      track.append(empty)
+    }
+    const name = nameOf(run, lines.map(({ run }) => run), repository)
+    row.append(make('span', 'sign', SIGNS[state]), named(name), liveText('time', (now) => wordsFor(find().run, find().whole, now)), track)
+    return row
+  }
+
+  /** The steps of a job. They run one after the other, so each bar starts where the one before it ended. `longest` is how
+      many seconds the whole column is. */
+  function stepList(job, find, longest) {
+    const list = make('ul', 'steps')
+    if (!job.steps?.length) {
+      list.append(make('li', '', stateOf(job) === 'waiting' ? 'Not started yet.' : 'No steps.'))
+      return list
+    }
+    for (const [i, step] of job.steps.entries()) {
+      const row = make('li', '')
+      row.dataset.state = stateOf(step)
+      const column = make('span', 'column')
+      const part = make('span', 'piece')
+      part.dataset.state = row.dataset.state
+      part.append(make('i', ''))
+      column.append(part)
+      live.push((now) => {
+        const job = find()
+        const step = job.steps[i]
+        // A job that takes longer than the longest usually does still has to fit.
+        const scale = Math.max(longest, took(job, now))
+        part.hidden = !step.started_at || stateOf(step) === 'skipped'
+        part.style.marginLeft = `${took({ started_at: job.started_at, completed_at: step.started_at ?? job.started_at }, now) / scale * 100}%`
+        part.style.width = `${took(step, now) / scale * 100}%`
+      })
+      row.append(column, make('span', 'sign', SIGNS[row.dataset.state]), named(step.name), liveText('time', (now) => {
+        const step = find().steps[i]
+        return step.started_at && stateOf(step) !== 'skipped' ? clock(took(step, now)) : ''
+      }))
+      list.append(row)
+    }
+    return list
+  }
+
+  function details({ run, jobs }, find) {
+    const box = make('div', 'more')
+    const number = run.pull_requests?.[0]?.number
+    box.append(make('p', '', `${number ? `#${number} ` : ''}${run.display_title}`))
+    const about = make('p', 'muted')
+    about.append(liveText('', (now) => {
+      const { run, jobs, whole } = find()
+      const last = Math.max(...jobs.map(({ completed_at: at }) => Date.parse(at)).filter(Number.isFinite))
+      const isDone = run.status === 'completed'
+      const time = isDone && !Number.isFinite(last) ? 0 : took({ started_at: run.run_started_at }, isDone ? last : now)
+      const by = isYours(run, repository, me) ? '' : ` · ${(run.triggering_actor ?? run.actor)?.login ?? 'somebody'}`
+      return stateOf(run) === 'waiting' ? `Waits for a machine${by}`
+        : `${isDone ? 'Took' : 'Busy for'} ${clock(time)}${whole === null ? '' : `, usually ${clock(whole)}`}${by}`
+    }))
+    box.append(about)
+    const broken = jobs.find((job) => stateOf(job) === 'failure')
+    const step = broken?.steps?.find((step) => stateOf(step) === 'failure')
+    if (step) box.append(make('p', 'broke', `${broken.name} failed at “${step.name}”`))
+
+    // The longest job gets the width that it has in the closed line, so all of them do. With dozens of jobs that is nothing.
+    const widths = widthsOf(jobs)
+    const longest = Math.max(...widths)
+    const share = Math.min(0.4, Math.max(0.2, longest / widths.reduce((sum, width) => sum + width, 0)))
+    const list = make('div', 'jobs')
+    list.style.setProperty('--column', `${share * 100}%`)
+    for (const [i, job] of jobs.entries()) {
+      const findJob = () => find().jobs[i]
+      const state = stateOf(job)
+      const isOpen = openJob === job.name
+      const row = button('job', state, `job ${job.name}`, isOpen, () => {
+        openJob = isOpen ? null : job.name
+        draw()
+      })
+      const column = make('span', 'column')
+      const part = piece(findJob)
+      part.style.width = `${widths[i] / longest * 100}%`
+      column.title = `${job.conclusion ?? state}${usually(job)}`
+      column.setAttribute('role', 'img')
+      column.setAttribute('aria-label', column.title)
+      column.append(part)
+      if (state === 'failure') {
+        const stop = make('span', 'stop', SIGNS.failure)
+        live.push((now) => { stop.style.left = `${partOf(findJob(), now) * 100}%` })
+        part.append(stop)
+      }
+      row.append(column, named(job.name), liveText('time', (now) => {
+        if (state === 'skipped') return job.conclusion
+        return state === 'waiting' ? (job.usual === null ? 'waiting' : `~${clock(job.usual)}`) : clock(took(findJob(), now))
+      }))
+      list.append(row, ...(isOpen ? [stepList(job, findJob, longest)] : []))
+    }
+    const open = button('open', '', 'open', null, () => nox.openPage('github', `/${repository.name}/actions/runs/${run.id}`))
+    open.textContent = 'Open in GitHub'
+    box.append(list, open)
+    return box
+  }
+
+  function draw() {
+    const shape = JSON.stringify([openLine, openJob, me, repository, lines.map(({ run, jobs, whole }) =>
+      [run.id, run.status, run.conclusion, run.display_title, whole, jobs.map((job) =>
+        [job.name, job.usual, job.status, job.conclusion, job.name === openJob && job.steps?.map((step) => [step.name, stateOf(step)])])])])
+    if (shape !== drawn) {
+      drawn = shape
+      live = []
+      // Only when the user is in here: a panel that takes the keyboard from a terminal is stopped by Nox.
+      const focused = document.hasFocus() ? document.activeElement?.dataset.key : undefined
+      $('lines').replaceChildren(...lines.flatMap((line, i) => {
+        const find = () => lines[i]
+        return lineOf(line.run) === openLine ? [lineRow(line, find), details(line, find)] : [lineRow(line, find)]
+      }))
+      if (focused) [...document.querySelectorAll('[data-key]')].find(({ dataset }) => dataset.key === focused)?.focus({ preventScroll: true })
+    }
+    tick()
+  }
+
+  function tick() {
+    const now = Date.now()
+    for (const update of live) update(now)
+  }
+
+  /** Asks for the jobs of a run, unless we know them and they can't change, or are younger than `maxAge`. */
+  async function jobsOf(run, maxAge) {
+    const last = known.get(run.id)
+    const attempt = run.run_attempt ?? 1
+    if (last?.attempt === attempt && (last.isFinal || Date.now() - last.at < maxAge && run.status !== 'completed')) return last.jobs
+    const { jobs } = await nox.get('github', `/repos/${repository.name}/actions/runs/${run.id}/jobs?per_page=100`)
+    known.set(run.id, { jobs, attempt, at: Date.now(), isFinal: run.status === 'completed' })
+    return jobs
+  }
+
+  /** Gives how long to wait for the next look. */
+  async function look(isCurrent) {
+    if (!github) return IDLE_MS
+    if (github.login !== 'ok') {
+      say(github.login === 'missing' ? `Log in to ${github.host} to see your pipelines.` : `Your login for ${github.host} has expired.`, true)
+      return IDLE_MS
+    }
+    if (!repository || repository.host !== github.host) {
+      say(`The folder you are in is not on ${github.host}.`)
+      return IDLE_MS
+    }
+    // Only decides which run comes first, so the panel works without it.
+    me ??= await nox.get('github', '/user').then(({ login }) => login, () => null)
+    // Of all branches: with worktrees the pipeline often runs for another one than you are in.
+    const { workflow_runs: runs } = await nox.get('github', `/repos/${repository.name}/actions/runs?per_page=30`)
+    if (!isCurrent()) return IDLE_MS
+    // One that failed stays, because you will want to look at it.
+    const isOver = doneAt > 0 && Date.now() - doneAt >= DONE_MS
+    if (isOver && wentWell) {
+      wentWell = false
+      void nox.hide()
+    }
+    const run = chooseRun(runs, repository, me, seen, !isOver)
+    if (!run) {
+      say('No pipeline has run in this repository yet.')
+      return IDLE_MS
+    }
+    if (run.status !== 'completed') {
+      seen = run.id
+      doneAt = 0
+      wentWell = false
+      if (isYours(run, repository, me)) void nox.show(String(run.id))
+    // Only one that we saw running, or the panel would close for something of last week.
+    } else if (run.id === seen && !doneAt) {
+      doneAt = Date.now()
+      wentWell = stateOf(run) === 'success'
+    }
+    const shown = chooseLines(runs, repository, [lineOf(run), openLine], MAX_LINES)
+    const examples = new Map(shown.map(({ workflow_id: workflow }) => [workflow, findExample(runs, workflow)]))
+    const wanted = new Set([...shown, ...examples.values()].filter(Boolean))
+    // One after the other would take seconds. Without the jobs of one line the others are still worth showing.
+    const answers = await Promise.allSettled([...wanted].map((one) => jobsOf(one, one === run || lineOf(one) === openLine ? 0 : OTHERS_MS)))
+    if (!isCurrent()) return IDLE_MS
+    const refused = answers.find(({ status }) => status === 'rejected')
+    if (refused && answers.every(({ status }) => status === 'rejected')) throw refused.reason
+    const ids = new Set([...wanted].map(({ id }) => id))
+    known = new Map([...known].filter(([id]) => ids.has(id)))
+    lines = shown.map((run) => {
+      const example = examples.get(run.workflow_id)
+      const jobs = known.get(example?.id)?.jobs ?? []
+      return { run, jobs: allJobs(run, known.get(run.id)?.jobs ?? [], jobs), whole: wholeOf(example, jobs) }
+    })
+    $('note').hidden = true
+    $('log-in').hidden = true
+    draw()
+    return wentWell || shown.some(({ status }) => status !== 'completed') ? BUSY_MS : IDLE_MS
+  }
+
+  async function next() {
+    clearTimeout(timer)
+    const mine = ++round
+    let wait = IDLE_MS
+    try {
+      wait = await look(() => mine === round)
+    } catch (error) {
+      if (mine === round) say(error.status === 404 ? 'Your login can’t see this repository.' : error.message)
+    }
+    if (mine === round) timer = setTimeout(next, wait)
+  }
+
+  nox.on('repository', (now) => {
+    // Another branch of the same repository: what was running still matters.
+    if (now?.host !== repository?.host || now?.name !== repository?.name) {
+      seen = null
+      doneAt = 0
+      wentWell = false
+      openLine = null
+      openJob = null
+      known.clear()
+      say('Looking for a pipeline…')
+    }
+    repository = now
+    void next()
+  })
+  nox.on('connections', (connections) => {
+    github = connections.find(({ name }) => name === 'github') ?? null
+    // The user can have logged in as somebody else.
+    me = null
+    void next()
+  })
+  $('log-in').addEventListener('click', () => nox.logIn('github'))
+  setInterval(tick, 1000)
+</script>
