@@ -80,6 +80,23 @@ describe('the rules for a plugin', () => {
     assert.ok('problems' in checkBlocked('{'))
   })
 
+  it('takes a bad one by its address, by its contents or by both', () => {
+    const [address, content, reason] = ['github.com/somebody/something', 'a1'.repeat(20), 'It hid what it did.']
+    const all = [{ address, reason }, { content, reason }, { address, content: 'b2'.repeat(32), reason }]
+    assert.deepEqual(checkBlocked(JSON.stringify(all)), { blocked: all })
+
+    const problems = (item: object): string => {
+      const checked = checkBlocked(JSON.stringify([item]))
+      return 'problems' in checked ? checked.problems.join('\n') : ''
+    }
+    assert.match(problems({ reason }), /an address, a content or both/)
+    for (const wrong of ['', null, 'https://github.com/a/b']) assert.match(problems({ address: wrong, content, reason }), /it has to be a list of/)
+    assert.match(problems({ content }), /it has to be a list of/)
+    for (const wrong of ['', null, 5, [content], 'a1b2c3d', content.toUpperCase(), `${content}0`, `${content}\n`, 'g'.repeat(40)]) {
+      for (const more of [{}, { address }]) assert.match(problems({ ...more, content: wrong, reason }), /"content" has to be/, JSON.stringify(wrong))
+    }
+  })
+
   it('knows which version is newer', () => {
     assert.equal(compareVersions('1.10.0', '1.9.9'), 1)
     assert.equal(compareVersions('1.0.0', '1.0.0'), 0)
