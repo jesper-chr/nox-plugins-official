@@ -16,6 +16,8 @@ const MAX_ALL = 10_000_000
 const MAX_FILES = 100
 const MAX_PICTURE = 1_000_000
 const MAX_MANIFEST = 64 * 1024
+/** SHA-1 or SHA-256. Nox looks for exactly this text, so a shorter one or capitals would never find anything. */
+const GIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 /** Would break a line, or turn the text around it the other way (bidi). */
 const HIDDEN = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
 
@@ -26,9 +28,11 @@ export interface Entry {
   files: { path: string; size: number; sha256: string }[]
 }
 
-/** A plugin that Nox turns off for everybody. */
+/** A plugin that Nox turns off for everybody. It has an address, a content or both. */
 export interface Blocked {
-  address: string
+  address?: string
+  /** Git's name for the folder of one version, which also finds a copy at another address. */
+  content?: string
   reason: string
 }
 
@@ -65,12 +69,17 @@ export function checkBlocked(text: string): { blocked: Blocked[] } | { problems:
   } catch (error) {
     return { problems: [`it is not valid JSON: ${(error as Error).message}`] }
   }
-  const isRight = (item: unknown): item is Blocked =>
-    isObject(item) && typeof item.address === 'string' && /^[a-z0-9.-]+(?:\/[A-Za-z0-9._-]+){2,}$/.test(item.address) && isLine(item.reason, 200)
-  if (!Array.isArray(value) || !value.every(isRight)) {
-    return { problems: ['it has to be a list of { "address": "github.com/owner/repository", "reason": "one line" }'] }
+  const isHash = (content: unknown): boolean => typeof content === 'string' && GIT_HASH.test(content)
+  if (Array.isArray(value) && value.some((item) => isObject(item) && item.content !== undefined && !isHash(item.content))) {
+    return { problems: ['"content" has to be all that "git rev-parse <commit>:<folder>" prints: 40 or 64 digits and small letters a to f'] }
   }
-  return { blocked: value.map(({ address, reason }) => ({ address, reason })) }
+  const isAddress = (address: unknown): boolean => typeof address === 'string' && /^[a-z0-9.-]+(?:\/[A-Za-z0-9._-]+){2,}$/.test(address)
+  const isRight = (item: unknown): item is Blocked =>
+    isObject(item) && (item.address === undefined ? item.content !== undefined : isAddress(item.address)) && isLine(item.reason, 200)
+  if (!Array.isArray(value) || !value.every(isRight)) {
+    return { problems: ['it has to be a list of { "address": "github.com/owner/repository", "content": "…", "reason": "one line" }, with an address, a content or both'] }
+  }
+  return { blocked: value.map(({ address, content, reason }) => ({ ...(address && { address }), ...(content && { content }), reason })) }
 }
 
 export const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')

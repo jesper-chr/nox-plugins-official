@@ -31,13 +31,28 @@ before, Nox asks each user first, and they keep the old version until they agree
 ## Something wrong with a plugin?
 
 Open an issue. A plugin that does harm goes in `blocked.json`, and Nox then turns it off for everybody who has it. The
-address says where it came from:
+address says where it came from, and the content what is in it:
 
 ```json
-[{ "address": "github.com/owner/repository", "reason": "One line that users get to read" }]
+[{
+  "address": "github.com/owner/repository",
+  "content": "0123456789abcdef0123456789abcdef01234567",
+  "reason": "One line that users get to read"
+}]
 ```
 
-One from this repository has the address `github.com/jesper-chr/nox-plugins-official/<id>`.
+One of the two is enough, but give the address whenever there is one: Nox up to 0.5.0 skips an entry without it. A plugin from
+this repository always needs its address, which is `github.com/jesper-chr/nox-plugins-official/<id>`.
+
+The content also finds a copy of the plugin at another address. It is Git's name for the folder with the plugin, which this
+prints in a clone of its repository:
+
+```sh
+git rev-parse <commit>:<folder>
+```
+
+Leave out the folder, but not the colon, when the plugin is the whole repository. The content finds only that version: when any
+file in the folder changes, it is another one. So add an entry for each version that does harm.
 
 ## How it works
 
