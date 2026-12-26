@@ -1,9 +1,10 @@
 {
   "id": "github-pipeline",
+  "type": "panel",
   "name": "GitHub pipeline",
   "description": "Shows the pipelines of your repository, a line for each branch.",
   "author": "jesper-chr",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
   "permissions": ["repository", "show"],
   "connections": { "github": { "host": "github.com", "ownServer": true } },

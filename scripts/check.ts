@@ -7,6 +7,9 @@ import { join } from 'node:path'
 const API = 1
 const PERMISSIONS = ['sessions', 'shells', 'system', 'open', 'repository', 'show']
 const TYPES = /\.(?:html|css|js|mjs|json|png|jpg|gif|webp|svg|ico|woff2|mp3|ogg|wav|txt)$/
+/** All that a theme has, by the names of xterm. */
+const COLORS = ['background', 'foreground', 'cursor', 'selectionBackground',
+  ...['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'].flatMap((name) => [name, `bright${name[0]!.toUpperCase()}${name.slice(1)}`])]
 /** Bytes. */
 const MAX_FILE = 5_000_000
 const MAX_ALL = 10_000_000
@@ -37,7 +40,10 @@ const isLine = (value: unknown, max: number): value is string =>
 export function checkPlugin(folder: string, id: string): { entry: Entry } | { problems: string[] } {
   const { files, problems } = readFiles(folder)
   const manifest = readManifest(files.get('plugin.json'), problems)
-  for (const name of ['panel.html', 'preview.png']) if (!files.has(name)) problems.push(`${name} is missing`)
+  // Nox draws the picture of a theme itself.
+  if (manifest?.type === 'theme') {
+    for (const name of files.keys()) if (name !== 'plugin.json') problems.push(`${name}: a theme has a plugin.json and a README.md only`)
+  } else for (const name of ['panel.html', 'preview.png']) if (!files.has(name)) problems.push(`${name} is missing`)
   const picture = files.get('preview.png')
   if (picture && !isPicture(picture)) problems.push('preview.png has to be a PNG of at most 1 MB and 2000 × 4000 pixels')
   if (manifest) checkManifest(manifest, id, files.has('example.js'), problems)
@@ -115,7 +121,7 @@ function readManifest(bytes: Buffer | undefined, problems: string[]): Record<str
 }
 
 function checkManifest(manifest: Record<string, unknown>, id: string, hasExample: boolean, problems: string[]): void {
-  const { name, description, author, version, api, permissions = [], connections = {}, examples = [] } = manifest
+  const { name, description, author, version, api, permissions = [], connections = {}, examples = [], type } = manifest
   const need = (isRight: boolean, text: string): void => {
     if (!isRight) problems.push(`plugin.json: ${text}`)
   }
@@ -135,7 +141,20 @@ function checkManifest(manifest: Record<string, unknown>, id: string, hasExample
   }
   const areLines = Array.isArray(examples) && examples.length <= 5 && new Set(examples).size === examples.length && examples.every((line) => isLine(line, 20))
   need(areLines, '"examples" has to be a list of at most 5 different names of 1 to 20 characters')
+  need(type === 'panel' || type === 'theme', '"type" has to be "panel" or "theme"')
+  if (type === 'theme') checkTheme(manifest, need)
   if (areLines) need(examples.length === 0 || hasExample, '"examples" needs an example.js that has them')
+}
+
+/** Nox also wants the text to stand out against the background, and says so when it doesn't. */
+function checkTheme({ scheme, colors, permissions = [], connections = {} }: Record<string, unknown>, need: (isRight: boolean, text: string) => void): void {
+  need(Array.isArray(permissions) && permissions.length === 0 && isObject(connections) && Object.keys(connections).length === 0, 'a theme only has colours, so no "permissions" or "connections"')
+  need(scheme === 'dark' || scheme === 'light', '"scheme" has to be "dark" or "light"')
+  for (const name of COLORS) {
+    const color = isObject(colors) ? colors[name] : undefined
+    need(typeof color === 'string' && (name === 'selectionBackground' ? /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i : /^#[0-9a-f]{6}$/i).test(color),
+      `"colors" needs "${name}", as a colour such as "#1a2b3c"`)
+  }
 }
 
 /** Every PNG starts the same, and then has its size. */

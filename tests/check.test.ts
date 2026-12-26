@@ -46,10 +46,30 @@ describe('the rules for a plugin', () => {
 
   it('refuses a plugin.json that says something wrong', () => {
     for (const [fields, problem] of [
-      [{ id: 'other' }, /"id"/], [{ name: 'a\u202eb' }, /"name"/], [{ description: '' }, /"description"/], [{ author: 'a b' }, /"author"/],
+      [{ type: undefined }, /"type"/], [{ type: 'sound' }, /"type"/], [{ id: 'other' }, /"id"/], [{ name: 'a\u202eb' }, /"name"/], [{ description: '' }, /"description"/], [{ author: 'a b' }, /"author"/],
       [{ version: '1.0' }, /"version"/], [{ api: 2 }, /"api"/], [{ permissions: ['files'] }, /"permissions"/],
       [{ connections: { a: { host: 'https://a.com' } } }, /"host"/], [{ examples: ['a', 'a'] }, /"examples"/],
     ] as const) assert.match(problemsAfter((_, set) => set(fields)), problem)
+  })
+
+  it('takes a theme, which has colours only', () => {
+    const theme = JSON.parse(readFileSync(join(import.meta.dirname, '../plugins/rose-pine/plugin.json'), 'utf8')) as { colors: object }
+    const problems = (fields: object, more?: string): string => {
+      const folder = join(root, String(++number), 'rose-pine')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'plugin.json'), JSON.stringify({ ...theme, ...fields }))
+      if (more) writeFileSync(join(folder, more), 'x')
+      const checked = checkPlugin(folder, 'rose-pine')
+      return 'problems' in checked ? checked.problems.join('\n') : ''
+    }
+    assert.equal(problems({}), '')
+    assert.match(problems({}, 'panel.html'), /a theme has a plugin.json/)
+    assert.match(problems({ type: 'sound' }), /"type"/)
+    assert.match(problems({ scheme: 'blue' }), /"scheme"/)
+    assert.match(problems({ permissions: ['open'] }), /only has colours/)
+    assert.match(problems({ connections: null }), /only has colours/)
+    assert.match(problems({ colors: { ...theme.colors, red: 'url(x)' } }), /needs "red"/)
+    assert.match(problems({ colors: null }), /needs "background"/)
   })
 
   it('reads the list of bad ones', () => {

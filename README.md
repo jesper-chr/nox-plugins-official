@@ -1,18 +1,19 @@
 # Official plugins for Nox
 
-Nox is a desktop app for working with many Claude Code sessions. A plugin is a panel in it that somebody made. The ones
+Nox is a desktop app for working with many Claude Code sessions. A plugin is a panel or a theme in it that somebody made. The ones
 in this repository are under **Browse** in Nox: Settings, Plugins.
 
 | Folder | What it shows |
 | --- | --- |
 | [github-pipeline](plugins/github-pipeline) | The pipelines of your repository, a line for each branch |
+| [rose-pine](plugins/rose-pine) | A theme: dark, with soft pine, rose and gold |
 
 ## Add yours
 
 1. In Nox: Settings, Plugins, "New plugin…". The folder that it makes has a `README.md` with all that a plugin can do.
 2. Put the folder in `plugins/` here. Its name is the `"id"` in `plugin.json`.
-3. Fill in `plugin.json`: next to what the guide asks for, `"description"` and `"author"`, which is your name on GitHub.
-4. Add a `preview.png` of the panel, at most 1 MB and 2000 × 4000 pixels.
+3. Fill in `plugin.json`: `"type"`, which is `"panel"` or `"theme"`, and next to what the guide asks for, `"description"` and `"author"`, which is your name on GitHub.
+4. Add a `preview.png` of the panel, at most 1 MB and 2000 × 4000 pixels. A theme needs none.
 5. Run `npm run build`, which needs Node 24 and nothing else, and open a pull request.
 
 Every pull request is checked automatically, and then somebody reads the plugin before it is merged. So keep the code
