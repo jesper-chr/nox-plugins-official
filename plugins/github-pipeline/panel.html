@@ -5,8 +5,8 @@
   p { margin: 0; overflow-wrap: anywhere }
   #note { padding: 4px 6px 10px }
   #log-in { margin: 0 6px }
-  button.line, button.job { display: flex; align-items: center; width: 100%; background: none; text-align: left }
-  button.line { flex-wrap: wrap; gap: 2px 8px; height: 32px; padding: 3px 8px 5px }
+  .line, button.job { display: flex; align-items: center; width: 100%; background: none; text-align: left }
+  .line { flex-wrap: wrap; gap: 2px 8px; height: 32px; padding: 3px 8px 5px }
   button.job { gap: 8px; height: 24px; padding: 0 8px; font-size: 12px }
   button.line:hover, button.job:hover { background: var(--hover); filter: none }
   .line[aria-expanded='true'], .job[aria-expanded='true'] { background: var(--row) }
@@ -47,6 +47,19 @@
   .steps .piece { height: 4px; background: none }
   .open { margin: 0 8px; padding: 3px 8px; font-size: 12px }
 
+  /* What is left of another repository, until there is something to show of this one. */
+  #lines[inert], #note:has(+ [inert]) { opacity: .4 }
+  /* The loading line shows more than this sentence, so then it is only for a screen reader. */
+  #note:has(+ [aria-busy]:not([inert])) { position: absolute; opacity: 0 }
+  #loading .piece { flex: 1 }
+  /* Always as wide, so that it stays where it is when the rest of the bar is divided. */
+  #loading .piece:first-child { flex: none; width: 20% }
+  @media (prefers-reduced-motion: no-preference) {
+    #lines, #note:has(+ [inert]) { transition: opacity .16s ease-out }
+    #loading .new { animation: arrive .16s ease-out }
+  }
+  @keyframes arrive { from { opacity: .4 } }
+
   /* Too narrow for a bar beside a name: the bar goes under it, as in the closed lines. */
   @media (max-width: 310px) {
     button.job { flex-wrap: wrap; gap: 2px 8px; height: 32px; padding: 2px 8px 4px }
@@ -55,7 +68,7 @@
   }
 </style>
 
-<p id="note" class="muted">Looking for a pipeline…</p>
+<p id="note" class="muted" role="status">Looking for a pipeline…</p>
 <main id="lines"></main>
 <button id="log-in" hidden>Log in…</button>
 
@@ -71,6 +84,8 @@
   const MAX_LINES = 5
   /** How long a pipeline that went well stays, before a panel that opened by itself closes. */
   const DONE_MS = 30_000
+  /** Answers that take less long than this get no loading line: it would be gone before you can read it. */
+  const LOADING_MS = 200
   const SIGNS = { running: '●', waiting: '○', success: '✓', failure: '✗', skipped: '–' }
 
   const $ = (id) => document.getElementById(id)
@@ -97,6 +112,9 @@
   let drawn = ''
   /** What changes each second, without making the lines again. */
   let live = []
+  /** The line about our own requests, while there is nothing yet of the repository that the user went to. */
+  let loading = null
+  let loadingTimer
 
   function say(text, canLogIn = false) {
     $('note').textContent = text
@@ -287,6 +305,39 @@
     for (const update of live) update(now)
   }
 
+  /** Shows how far we are with another repository, as a line like those of the pipelines. next() takes it away. */
+  function load() {
+    const last = loading
+    loading = make('div', 'line')
+    loading.id = 'loading'
+    loading.dataset.state = 'running'
+    loading.append(make('span', 'sign', SIGNS.running), named(repository.name.split('/')[1]))
+    loading.append(make('span', 'time'), make('span', 'track'))
+    // On to the next shell already: the line changes where it is, or still has to come.
+    if (last) return last.replaceWith(loading)
+    $('lines').inert = true
+    $('lines').ariaBusy = 'true'
+    loadingTimer = setTimeout(() => {
+      say('Looking for a pipeline…')
+      $('lines').inert = false
+      $('lines').append(loading)
+    }, LOADING_MS)
+  }
+
+  /** A piece for the list of runs, and one for the jobs of each run. Without `answers` that list isn't there yet, and
+      nobody knows how many runs there are, so the rest of the bar is still one piece. */
+  function progress(answers = -1, runs = 1) {
+    if (!loading) return
+    const [, , words, track] = loading.children
+    words.textContent = answers < 0 ? 'list of runs' : `jobs ${answers} of ${runs}`
+    track.replaceChildren(...Array.from({ length: runs + 1 }, (_, i) => {
+      const part = make('span', 'piece')
+      part.dataset.state = i <= answers ? 'running' : 'waiting'
+      part.append(make('i', i === answers ? 'new' : ''))
+      return part
+    }))
+  }
+
   /** Asks for the jobs of a run, unless we know them and they can't change, or are younger than `maxAge`. */
   async function jobsOf(run, maxAge) {
     const last = known.get(run.id)
@@ -308,6 +359,7 @@
       say(`The folder you are in is not on ${github.host}.`)
       return IDLE_MS
     }
+    progress()
     // Only decides which run comes first, so the panel works without it.
     me ??= await nox.get('github', '/user').then(({ login }) => login, () => null)
     // Of all branches: with worktrees the pipeline often runs for another one than you are in.
@@ -337,8 +389,12 @@
     const shown = chooseLines(runs, repository, [lineOf(run), openLine], MAX_LINES)
     const examples = new Map(shown.map(({ workflow_id: workflow }) => [workflow, findExample(runs, workflow)]))
     const wanted = new Set([...shown, ...examples.values()].filter(Boolean))
+    let answered = 0
+    progress(answered, wanted.size)
     // One after the other would take seconds. Without the jobs of one line the others are still worth showing.
-    const answers = await Promise.allSettled([...wanted].map((one) => jobsOf(one, one === run || lineOf(one) === openLine ? 0 : OTHERS_MS)))
+    const answers = await Promise.allSettled([...wanted].map((one) =>
+      jobsOf(one, one === run || lineOf(one) === openLine ? 0 : OTHERS_MS)
+        .finally(() => isCurrent() && progress(++answered, wanted.size))))
     if (!isCurrent()) return IDLE_MS
     const refused = answers.find(({ status }) => status === 'rejected')
     if (refused && answers.every(({ status }) => status === 'rejected')) throw refused.reason
@@ -364,21 +420,38 @@
     } catch (error) {
       if (mine === round) say(error.status === 404 ? 'Your login can’t see this repository.' : error.message)
     }
-    if (mine === round) timer = setTimeout(next, wait)
+    if (mine !== round) return
+    // Without github nothing was asked yet.
+    if (loading && github) {
+      clearTimeout(loadingTimer)
+      loading.remove()
+      loading = null
+      $('lines').inert = false
+      $('lines').ariaBusy = null
+      // Not in CSS: there it would start again each time that the user comes back to the tab that this pane is in.
+      const isCalm = matchMedia('(prefers-reduced-motion: reduce)').matches
+      $('lines').animate({ opacity: [0.4, 1] }, { duration: isCalm ? 0 : 160, easing: 'ease-out' })
+    }
+    timer = setTimeout(next, wait)
   }
 
   nox.on('repository', (now) => {
+    const isOther = now?.host !== repository?.host || now?.name !== repository?.name
+    repository = now
     // Another branch of the same repository: what was running still matters.
-    if (now?.host !== repository?.host || now?.name !== repository?.name) {
+    if (isOther) {
       seen = null
       doneAt = 0
       wentWell = false
       openLine = null
       openJob = null
       known.clear()
-      say('Looking for a pipeline…')
+      if (now) load()
+    } else if (now && !loading) {
+      // In the order of chooseLines at once, and not only when GitHub has answered.
+      lines = lines.toSorted((a, b) => isHere(b.run, now) - isHere(a.run, now) || b.run.id - a.run.id)
+      draw()
     }
-    repository = now
     void next()
   })
   nox.on('connections', (connections) => {
