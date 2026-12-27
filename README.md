@@ -56,5 +56,8 @@ file in the folder changes, it is another one. So add an entry for each version 
 
 ## How it works
 
+The rules for `plugin.json` are those of Nox itself. The files in [scripts/nox](scripts/nox) are a copy of them that a script
+of Nox makes after a release, so leave those as they are in a pull request.
+
 `npm run build` checks all plugins and makes `site/`: an `index.json`, and every file under its SHA-256. GitHub Pages
 serves it after each merge. Nox downloads from there and compares size and SHA-256 of every file.
