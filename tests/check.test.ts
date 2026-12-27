@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { checkBlocked, checkPlugin, compareVersions } from '../scripts/check.ts'
+import { checkBlocked, checkPlugin, compareVersions, sha256 } from '../scripts/check.ts'
 
 const GOOD = join(import.meta.dirname, '../plugins/github-pipeline')
 
@@ -42,18 +42,24 @@ describe('the rules for a plugin', () => {
       mkdirSync(join(folder, 'many'))
       for (let i = 0; i < 100; i++) writeFileSync(join(folder, 'many', `${i}.js`), 'x')
     }), /more than 100 files/)
+    assert.match(problemsAfter((folder) => {
+      const long = join(folder, 'a'.repeat(100), 'b'.repeat(100))
+      mkdirSync(long, { recursive: true })
+      writeFileSync(join(long, 'c.js'), 'x')
+    }), /at most 200 characters/)
   })
 
   it('refuses a plugin.json that says something wrong', () => {
     for (const [fields, problem] of [
-      [{ type: undefined }, /"type"/], [{ type: 'sound' }, /"type"/], [{ id: 'other' }, /"id"/], [{ name: 'a\u202eb' }, /"name"/], [{ description: '' }, /"description"/], [{ author: 'a b' }, /"author"/],
-      [{ version: '1.0' }, /"version"/], [{ api: 2 }, /"api"/], [{ permissions: ['files'] }, /"permissions"/],
-      [{ connections: { a: { host: 'https://a.com' } } }, /"host"/], [{ examples: ['a', 'a'] }, /"examples"/],
+      [{ type: undefined }, /"type"/], [{ type: 'sound' }, /of the type "sound"/], [{ id: 'other' }, /"id"/], [{ name: 'a\u202eb' }, /"name"/], [{ description: '' }, /"description"/], [{ author: 'a b' }, /"author"/],
+      [{ version: '1.0' }, /"version"/], [{ api: 2 }, /newer version of Nox/], [{ permissions: ['files'] }, /a permission that this Nox doesn't have: "files"/],
+      [{ connections: { a: { host: 'https://a.com' } } }, /"host"/], [{ connections: { a: { host: 'a.com' }, b: { host: 'a.com' } } }, /Two connections/],
+      [{ connections: { a: { host: 'a.com', login: 'basic' } } }, /"login"/], [{ examples: ['a', 'a'] }, /"examples"/],
     ] as const) assert.match(problemsAfter((_, set) => set(fields)), problem)
   })
 
   it('takes a theme, which has colours only', () => {
-    const theme = JSON.parse(readFileSync(join(import.meta.dirname, '../plugins/rose-pine/plugin.json'), 'utf8')) as { colors: object }
+    const theme = JSON.parse(readFileSync(join(import.meta.dirname, '../plugins/rose-pine/plugin.json'), 'utf8')) as { colors: { background: string } }
     const problems = (fields: object, more?: string): string => {
       const folder = join(root, String(++number), 'rose-pine')
       mkdirSync(folder, { recursive: true })
@@ -64,12 +70,22 @@ describe('the rules for a plugin', () => {
     }
     assert.equal(problems({}), '')
     assert.match(problems({}, 'panel.html'), /a theme has a plugin.json/)
-    assert.match(problems({ type: 'sound' }), /"type"/)
+    assert.match(problems({ type: 'sound' }), /of the type "sound"/)
     assert.match(problems({ scheme: 'blue' }), /"scheme"/)
     assert.match(problems({ permissions: ['open'] }), /only has colours/)
-    assert.match(problems({ connections: null }), /only has colours/)
+    assert.match(problems({ connections: null }), /"connections"/)
     assert.match(problems({ colors: { ...theme.colors, red: 'url(x)' } }), /needs "red"/)
-    assert.match(problems({ colors: null }), /needs "background"/)
+    assert.match(problems({ colors: null }), /"colors"/)
+    assert.match(problems({ colors: { ...theme.colors, foreground: theme.colors.background } }), /can’t be read/)
+  })
+
+  it('goes by the rules of Nox as they came from there', () => {
+    const folder = join(import.meta.dirname, '../scripts/nox')
+    for (const name of readdirSync(folder)) {
+      const text = readFileSync(join(folder, name), 'utf8')
+      const start = text.indexOf('\n') + 1
+      assert.ok(text.slice(0, start).endsWith(`: ${sha256(Buffer.from(text.slice(start)))}\n`), `scripts/nox/${name} was changed here. Put it back: only a script of Nox writes it`)
+    }
   })
 
   it('reads the list of bad ones', () => {
