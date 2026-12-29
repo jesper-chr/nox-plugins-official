@@ -12,7 +12,7 @@ in this repository are under **Browse** in Nox: Settings, Plugins.
 
 1. In Nox: Settings, Plugins, "New plugin…". The folder that it makes has a `README.md` with all that a plugin can do.
 2. Put the folder in `plugins/` here. Its name is the `"id"` in `plugin.json`.
-3. Fill in `plugin.json`: `"type"`, which is `"panel"` or `"theme"`, and next to what the guide asks for, `"description"` and `"author"`, which is your name on GitHub.
+3. Fill in `plugin.json`: `"type"`, which is `"panel"` or `"theme"`, and `"platforms"`, which names every system that it works on: `"windows"`, `"wsl"`, `"linux"` or `"macos"`. Next to what the guide asks for, this list also wants `"description"` and `"author"`, which is your name on GitHub.
 4. Add a `preview.png` of the panel, at most 1 MB and 2000 × 4000 pixels. A theme needs none.
 5. Run `npm run build`, which needs Node 24 and nothing else, and open a pull request.
 
