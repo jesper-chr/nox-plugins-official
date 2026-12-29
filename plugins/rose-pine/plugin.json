@@ -4,8 +4,9 @@
   "name": "Rosé Pine",
   "description": "A dark theme with soft pine, rose and gold.",
   "author": "jesper-chr",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 1,
+  "platforms": ["windows", "wsl", "linux", "macos"],
   "scheme": "dark",
   "colors": {
     "background": "#191724",

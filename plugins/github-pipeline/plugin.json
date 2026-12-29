@@ -4,8 +4,9 @@
   "name": "GitHub pipeline",
   "description": "Shows the pipelines of your repository, a line for each branch.",
   "author": "jesper-chr",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "api": 1,
+  "platforms": ["windows", "wsl", "linux"],
   "permissions": ["repository", "show"],
   "connections": { "github": { "host": "github.com", "ownServer": true } },
   "examples": ["Running", "Failed", "Passed"]
