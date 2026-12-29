@@ -1,4 +1,4 @@
-// A copy from Nox, made by a script. Don't change it here: Nox goes by its own. SHA-256 of the lines below: 85fe2dba614422c5c7c7016ffad5fdbaf4b3e09625c457065e9e431db4bb5d87
+// A copy from Nox, made by a script. Don't change it here: Nox goes by its own. SHA-256 of the lines below: 0bf0f21119fb5300aae90d76bee8a3dc1ca670e89d8d0e1a8648d832b0b85cd2
 // What a plugin's plugin.json may say. It comes from somebody we don't know, so nothing in it is taken for granted.
 import { parseTheme, type ThemeColors } from './theme.ts'
 import { isKnownSite, isMainSite, isPublicHost, isSitePath, LOGIN_HEADERS, loginKindIn, type Site } from './websites.ts'
@@ -27,6 +27,11 @@ export const PERMISSIONS = {
 
 export type Permission = keyof typeof PERMISSIONS
 
+/** Where a plugin can say that it works, in the words that the user reads. Nox itself doesn't run on macOS yet. */
+export const PLATFORMS = { windows: 'Windows', wsl: 'WSL', linux: 'Linux', macos: 'macOS' } as const
+
+export type PlatformName = keyof typeof PLATFORMS
+
 /** Would break a line, or turn the text around it the other way (bidi). */
 const HIDDEN = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
 
@@ -36,6 +41,8 @@ export interface Manifest {
   /** Can be empty. */
   description: string
   version: string
+  /** At least one, in the order of PLATFORMS. */
+  platforms: PlatformName[]
   permissions: Permission[]
   /** The websites that it wants to read. */
   sites: Site[]
@@ -63,7 +70,7 @@ export function parseManifest(text: string): Manifest | Problem {
     return { problem: `plugin.json is not valid JSON: ${(error as Error).message}` }
   }
   if (typeof value !== 'object' || value === null) return { problem: 'plugin.json has to be an object: { … }' }
-  const { id, name, description = '', version, api, permissions = [], connections = {}, examples = [], type, scheme, colors } = value as Record<string, unknown>
+  const { id, name, description = '', version, api, platforms: named, permissions = [], connections = {}, examples = [], type, scheme, colors } = value as Record<string, unknown>
   // Before the rest, which can be anything in a later version.
   if (typeof api === 'number' && api > API) return { problem: 'It needs a newer version of Nox' }
   if (typeof id !== 'string' || !ID.test(id)) {
@@ -80,6 +87,8 @@ export function parseManifest(text: string): Manifest | Problem {
   // Never taken for a panel when it says nothing: a panel is what runs code.
   if (type === undefined) return { problem: '"type" in plugin.json has to be "panel" or "theme"' }
   if (type !== 'panel' && type !== 'theme') return { problem: `It is of the type ${JSON.stringify(type).slice(0, 50)}, which this version of Nox doesn’t know` }
+  const platforms = parsePlatforms(named)
+  if ('problem' in platforms) return platforms
   if (!Array.isArray(permissions)) return { problem: '"permissions" in plugin.json has to be a list' }
   const unknown: unknown = permissions.find((permission) => !isPermission(permission))
   if (unknown !== undefined) return { problem: `plugin.json asks for a permission that this Nox doesn't have: ${JSON.stringify(unknown).slice(0, 50)}` }
@@ -91,9 +100,20 @@ export function parseManifest(text: string): Manifest | Problem {
   if (type === 'theme') {
     if (permissions.length > 0 || sites.length > 0) return { problem: 'A theme only has colours, so there can be no "permissions" or "connections" in its plugin.json' }
     const theme = parseTheme(scheme, colors)
-    return 'problem' in theme ? theme : { id, name, description, version, permissions: [], sites: [], examples: [], theme }
+    return 'problem' in theme ? theme : { id, name, description, version, platforms, permissions: [], sites: [], examples: [], theme }
   }
-  return { id, name, description, version, permissions: [...new Set(permissions as Permission[])], sites, examples: examples as string[], theme: null }
+  return { id, name, description, version, platforms, permissions: [...new Set(permissions as Permission[])], sites, examples: examples as string[], theme: null }
+}
+
+/** Nothing stands for "all": then a plugin would say that it works on a system that came after it, where nobody has tried it. */
+function parsePlatforms(named: unknown): PlatformName[] | Problem {
+  const all = Object.keys(PLATFORMS) as PlatformName[]
+  if (!Array.isArray(named) || named.length === 0 || !named.every((name) => isLine(name, 30))) {
+    return { problem: `"platforms" in plugin.json has to list where it works: ${all.map((name) => `"${name}"`).join(', ')}` }
+  }
+  // One that only a later Nox knows is no reason to refuse the plugin here.
+  const known = all.filter((name) => named.includes(name))
+  return known.length > 0 ? known : { problem: `It is for ${JSON.stringify(named).slice(0, 50)}, which this version of Nox doesn’t know` }
 }
 
 function parseSites(connections: unknown): Site[] | Problem {
