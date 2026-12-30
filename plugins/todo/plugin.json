@@ -1,0 +1,12 @@
+{
+  "id": "todo",
+  "type": "panel",
+  "name": "Todo",
+  "description": "What you still have to do, for each repository, in your own order.",
+  "author": "jesper-chr",
+  "version": "1.0.0",
+  "api": 1,
+  "platforms": ["windows", "wsl", "linux"],
+  "permissions": ["storage", "repository", "todos"],
+  "examples": ["A few", "Empty"]
+}
