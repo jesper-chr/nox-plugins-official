@@ -1,4 +1,4 @@
-// A copy from Nox, made by a script. Don't change it here: Nox goes by its own. SHA-256 of the lines below: 0bf0f21119fb5300aae90d76bee8a3dc1ca670e89d8d0e1a8648d832b0b85cd2
+// A copy from Nox, made by a script. Don't change it here: Nox goes by its own. SHA-256 of the lines below: 64b63980f094399686a110f7f4110bd463fba2d7d743e10d6d1b7223802630e5
 // What a plugin's plugin.json may say. It comes from somebody we don't know, so nothing in it is taken for granted.
 import { parseTheme, type ThemeColors } from './theme.ts'
 import { isKnownSite, isMainSite, isPublicHost, isSitePath, LOGIN_HEADERS, loginKindIn, type Site } from './websites.ts'
@@ -17,12 +17,14 @@ const MAX_SITES = 5
 const MAX_EXAMPLES = 5
 /** What a plugin can ask for, in the words that the user reads before allowing it. What each of them gives is in actions.ts. */
 export const PERMISSIONS = {
-  sessions: 'See your Claude sessions and agents: their names, folders and what they are doing',
-  shells: 'See commands that are running, with their folders, ports and everything typed behind them, which can hold passwords',
+  sessions: 'See the names, folders and activity of your Claude sessions and agents',
+  shells: 'See your running commands in full, with their folders and ports. They can contain passwords',
   system: 'See how busy your PC is',
-  open: 'Jump to a session, or open a port in your browser',
-  repository: 'See which repository and branch you are in, but not its files',
-  show: 'Open its panel beside your terminal by itself',
+  open: 'Open a Claude session, or a port in your browser',
+  repository: 'See the name and branch of your repository, not its files',
+  show: 'Open its panel by itself',
+  storage: 'Save its own data, hidden from other plugins',
+  todos: 'Receive to-dos that Claude adds, with the name of the session',
 } as const
 
 export type Permission = keyof typeof PERMISSIONS
