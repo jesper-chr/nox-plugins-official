@@ -1,0 +1,588 @@
+<!doctype html>
+<style>
+  * { box-sizing: border-box }
+  /* The part that stays on top, so that a row that gets the keyboard is not under it. */
+  html { scroll-padding: 72px 0 12px }
+  body { padding: 0 6px 12px }
+  p { margin: 0; overflow-wrap: anywhere }
+  ul { margin: 0; padding: 0; list-style: none }
+  [hidden] { display: none !important }
+  svg { display: block; flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+  button { background: none }
+  button:hover { filter: none }
+  textarea { min-width: 0; background: none; line-height: 18px; resize: none; field-sizing: content }
+  textarea:focus-visible { outline: none }
+  :focus-visible { outline-offset: -2px }
+
+  header { position: sticky; top: 0; z-index: 2; padding: 4px 6px; background: var(--surface) }
+  .title { display: flex; align-items: center; gap: 4px; height: 24px; margin-bottom: 4px }
+  h1 { flex: 0 1 auto; min-width: 40px; margin: 0 4px 0 0; overflow: hidden; font-size: 15px; font-weight: 600; line-height: 24px; text-overflow: ellipsis; white-space: nowrap }
+  #go { display: flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; height: 24px; padding: 0 6px; color: var(--accent); white-space: nowrap }
+  #go:hover { background: var(--hover) }
+  #go span, #where span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  #form { display: flex; align-items: flex-start; border: 1px solid var(--line); border-radius: 6px; background: var(--row) }
+  #form:has(textarea:focus) { border-color: var(--accent) }
+  #field { flex: 1; max-height: 160px; padding: 4px 4px 4px 9px }
+  /* One line, or an empty field gets higher when the repository comes beside it. */
+  ::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  #where { display: none; flex: none; align-items: center; gap: 4px; max-width: 50%; height: 24px; margin: 1px 2px 1px 0; padding: 0 6px; color: var(--muted) }
+  #where:hover { background: var(--hover); color: var(--text) }
+  #form:is(:focus-within, .filled) #where { display: flex }
+  #problem { margin-top: 6px; color: var(--danger) }
+
+  #empty { padding: 5px 6px; color: var(--muted) }
+  .item { position: relative; display: flex; align-items: flex-start; padding-right: 6px; border-radius: 6px; user-select: none }
+  .item:hover { background: var(--hover) }
+  /* The label makes the box 28px high to click. */
+  .tick { flex: none; padding: 7px 8px 7px 6px }
+  .tick input { display: block; width: 14px; height: 14px; margin: 0; accent-color: var(--accent) }
+  /* The two have the same measures, so nothing moves when one takes the place of the other. */
+  .text, .edit { flex: 1; min-width: 0; padding: 5px 0; line-height: 18px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere }
+  .end { white-space: nowrap }
+  .claude { display: inline-block; margin: 0 0 -1px 6px; color: var(--muted) }
+  .more { margin-left: 6px; color: var(--muted); font-size: 12px }
+  .done .text { color: var(--muted); text-decoration: line-through }
+  .place { flex: none; max-width: 40%; margin-left: 10px; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 28px; text-overflow: ellipsis; white-space: nowrap }
+  .item.changing { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--row) }
+  /* In the edge of the row, where no text comes. With a finger only this part drags, the rest scrolls. */
+  .grip { position: absolute; top: 0; right: 2px; width: 5px; height: 28px; color: var(--muted); opacity: 0; cursor: grab; touch-action: none }
+  .grip svg { width: 5px; height: 28px; fill: currentColor; stroke: none }
+  .item:is(:hover, :has(:focus-visible), .dragged) .grip { opacity: 1 }
+  .changing .grip { display: none }
+  .sorting, .sorting * { cursor: grabbing }
+  .sorting .item { transition: transform 120ms }
+  .sorting .item:not(.dragged) { background: none }
+  .sorting .dragged { z-index: 1; background: color-mix(in srgb, var(--text) 13%, var(--surface)); transition: none }
+
+  #others { margin-top: 8px }
+  #others:not(:empty)::before { content: ''; display: block; margin: 0 6px 8px; border-top: 1px solid var(--line) }
+  .group { display: flex; align-items: center; width: 100%; height: 28px; padding: 0 6px; color: var(--muted); text-align: left }
+  .group:hover { background: var(--hover); color: var(--text) }
+  .group svg { width: 14px; margin-right: 8px }
+  .group[aria-expanded=true] svg { transform: rotate(90deg) }
+  .group .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .group .count { flex: none; margin-left: 8px; font-size: 12px }
+  .clear { height: 26px; margin: 2px 0 4px 22px; padding: 0 6px; color: var(--muted) }
+  .clear:hover { background: var(--hover); color: var(--danger) }
+
+  #undo { position: fixed; right: 12px; bottom: 8px; left: 12px; z-index: 2; display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 3px 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface) }
+  #undo button { height: 24px; padding: 0 7px; color: var(--accent) }
+  #undo button:hover { background: var(--hover) }
+  body:has(#undo:not([hidden])) { padding-bottom: 48px }
+  #said { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  @media (prefers-reduced-motion: reduce) { .sorting .item { transition: none } }
+</style>
+
+<header id="head">
+  <div class="title">
+    <h1 id="name"></h1>
+    <button id="go" hidden></button>
+  </div>
+  <div id="form">
+    <textarea id="field" rows="1" maxlength="2000" placeholder="What needs doing?" aria-label="What needs doing?"></textarea>
+    <button id="where"></button>
+  </div>
+  <p id="problem" role="alert" hidden></p>
+</header>
+<main>
+  <p id="empty" hidden></p>
+  <ul id="here"></ul>
+  <div id="others"></div>
+</main>
+<div id="undo" hidden><span role="status"></span><button>Undo</button></div>
+<p id="said" aria-live="polite"></p>
+
+<script src="./todo.js"></script>
+<script>
+  /** Between two looks at what another panel did with the list. Milliseconds. */
+  const LOOK_MS = 15_000
+  const UNDO_MS = 6000
+  /** Pixels that a press may move and still be a click. */
+  const STILL = 4
+  /** Pixels from the top and bottom of the list where dragging scrolls it. */
+  const EDGE = 36
+  /** In `opened`, beside the names of repositories: none of those has a space. Null is what has no repository. */
+  const DONE = ' done'
+
+  const $ = (id) => document.getElementById(id)
+  /** In the order of the user, which is also how they are stored. Null until they were read once. */
+  let items = null
+  /** As they are stored. `items` can be ahead of it while something is being saved. */
+  let saved = null
+  let drawn = ''
+  /** The repository where the user is, and the one on top. They differ while something is being written. */
+  let now = null
+  let shown = null
+  let isPlaced = false
+  /** The repository that the new item can belong to, and whether the user keeps it out of that. */
+  let home = null
+  let isOut = false
+  /** The item whose text is being changed, see changeText. */
+  let editing = null
+  /** The row that is pressed or dragged, see lift. */
+  let drag = null
+  const opened = new Set()
+
+  const make = (tag, className = '', text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
+  const ICONS = {
+    cross: 'M3 3l6 6M9 3l-6 6', open: 'M4 2.5L7.5 6 4 9.5', go: 'M1.5 6h9M7 2.5L10.5 6 7 9.5', claude: 'M6 1.5v9M2.1 3.75l7.8 4.5M9.9 3.75l-7.8 4.5',
+    grip: [9, 13, 17].map((y) => `M0 ${y}h2v2h-2zM3 ${y}h2v2h-2z`).join(''),
+  }
+  function icon(name, box = '0 0 12 12') {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', box)
+    svg.setAttribute('aria-hidden', 'true')
+    svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'))
+    svg.firstChild.setAttribute('d', ICONS[name])
+    return svg
+  }
+
+  const short = (repo) => shortName(repo, [now, shown, ...(items ?? []).map((item) => item.repo)])
+
+  const problems = { save: '', read: '' }
+  function say(about, what, error) {
+    problems[about] = error ? `${what} ${error.message.replace(/\.$/, '')}.` : ''
+    $('problem').textContent = problems.save || problems.read
+    $('problem').hidden = $('problem').textContent === ''
+  }
+
+  const read = async () => await nox.load() ?? []
+
+  // One after the other, or two changes would start from the same list and the last would undo the first.
+  let last = Promise.resolve()
+  let waiting = 0
+  /** `how` gets the newest list, so what another panel did meanwhile stays. With `isAtOnce` it shows before it is stored.
+   *  False when it wasn't stored: everything is then as it was, and the user reads why. */
+  function change(how, isAtOnce = false) {
+    waiting++
+    if (isAtOnce && items) {
+      items = how(items)
+      draw()
+    }
+    const work = last.then(async () => {
+      const after = how(await read())
+      await nox.save(after)
+      saved = after
+      say('save')
+      return true
+    }).catch((error) => {
+      say('save', 'This was not saved.', error)
+      return false
+    }).then((isSaved) => {
+      // While another change waits, the list on screen is already further.
+      if (--waiting === 0) items = saved
+      draw()
+      return isSaved
+    })
+    last = work
+    return work
+  }
+  /** Another panel can have deleted it in the meantime: then this makes it again. */
+  const changeOne = (old, how, isAtOnce) => change((items) => (items.some(({ id }) => id === old.id) ? items.map((item) => (item.id === old.id ? how(item) : item)) : [how(old), ...items]), isAtOnce)
+
+  const isFilled = () => $('field').value.trim() !== ''
+
+  function drawField() {
+    $('form').classList.toggle('filled', isFilled())
+    $('where').hidden = home === null
+    if (home === null) return
+    $('where').replaceChildren(make('span', '', short(isOut ? null : home)), ...(isOut ? [] : [icon('cross')]))
+    $('where').title = `Put it in ${short(isOut ? home : null)} (Alt+N)`
+    $('where').setAttribute('aria-label', `In ${short(isOut ? null : home)}. ${$('where').title}`)
+  }
+
+  let isAdding = false
+  async function add() {
+    if (!isFilled() || isAdding) return
+    const repo = isOut ? null : home
+    const item = { id: crypto.randomUUID(), text: $('field').value.trim(), repo, done: false }
+    isAdding = true
+    const isSaved = await change((items) => [item, ...items])
+    isAdding = false
+    if (!isSaved) return
+    $('field').value = ''
+    home = shown
+    isOut = false
+    $('field').focus()
+    follow()
+    // It went into a closed line: open that, or it looks as if it is gone.
+    if (repo !== shown) opened.add(repo)
+    draw()
+    part('text', item.id)?.scrollIntoView({ block: 'nearest' })
+  }
+
+  const part = (kind, id) => document.querySelector(`[data-key="${CSS.escape(`${kind} ${id}`)}"]`)
+
+  async function changeText(id) {
+    if (editing && !await editing.leave()) return
+    const item = items.find((item) => item.id === id)
+    const text = part('text', id)
+    if (!item || !text) return
+    const field = Object.assign(make('textarea', 'edit'), { rows: 1, value: item.text, maxLength: 2000 })
+    field.setAttribute('aria-label', 'Change this')
+    const row = text.closest('.item')
+    /** The list is drawn again, and the row gets the keyboard back when it had it. */
+    const release = (hasFocus) => {
+      editing = null
+      drawn = ''
+      draw()
+      if (hasFocus) part('text', id)?.focus({ preventScroll: true })
+      follow()
+    }
+    let leaving = null
+    const keep = async (hasFocus) => {
+      const now = field.value.trim()
+      const isSaved = now === '' || now === item.text || await changeOne(item, (item) => ({ ...item, text: now }))
+      if (isSaved) release(hasFocus)
+      else leaving = null
+      return isSaved
+    }
+    editing = { row, field, leave: (hasFocus = false) => (leaving ??= keep(hasFocus)) }
+    field.addEventListener('keydown', (event) => {
+      // Not while a character is being composed, such as in Japanese: that Enter chooses it.
+      if (event.isComposing) return
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault()
+        void editing?.leave(true)
+      } else if (event.key === 'Escape' && !leaving) {
+        say('save')
+        release(true)
+      }
+    })
+    row.classList.add('changing')
+    text.replaceWith(field)
+    field.focus()
+    field.setSelectionRange(field.value.length, field.value.length)
+  }
+
+  let undoing
+  function offerUndo(item) {
+    const hide = () => {
+      clearTimeout(undoing)
+      if ($('undo').matches(':hover, :focus-within')) undoing = setTimeout(hide, 1000)
+      else $('undo').hidden = true
+    }
+    clearTimeout(undoing)
+    undoing = setTimeout(hide, UNDO_MS)
+    $('undo').hidden = false
+    $('undo').firstChild.textContent = 'Done'
+    $('undo').lastChild.onclick = async () => {
+      if (!await changeOne(item, (item) => ({ ...item, done: false }), true)) return
+      clearTimeout(undoing)
+      $('undo').hidden = true
+      part('tick', item.id)?.focus()
+    }
+  }
+
+  function makeRow(item) {
+    const row = make('li', `item${item.done ? ' done' : ''}`)
+    row.dataset.id = item.id
+    const [first, ...more] = item.text.split('\n')
+    const tick = make('label', 'tick')
+    const box = Object.assign(make('input'), { type: 'checkbox', checked: item.done })
+    box.setAttribute('aria-label', `Done: ${first}`)
+    box.dataset.key = `${item.done ? 'untick' : 'tick'} ${item.id}`
+    box.addEventListener('change', async () => {
+      const done = box.checked
+      if (await changeOne(item, (now) => ({ ...now, done }), true) && done) offerUndo(item)
+    })
+    tick.append(box)
+    // What stands behind the text stays with its last word, or it can end up alone on a line.
+    const start = /\S{1,20}$/.exec(first)?.index ?? first.length
+    const end = make('span', 'end', first.slice(start))
+    if (more.length > 0) end.append(make('span', 'more', `+${more.length} ${more.length === 1 ? 'line' : 'lines'}`))
+    if (item.by) {
+      const mark = make('span', 'claude')
+      mark.title = item.by.session === null ? 'Added by another app' : `Added by Claude, in “${item.by.session}”`
+      mark.setAttribute('role', 'img')
+      mark.setAttribute('aria-label', mark.title)
+      mark.append(icon('claude'))
+      end.append(mark)
+    }
+    const text = make('button', 'text')
+    text.append(first.slice(0, start), end)
+    text.dataset.key = `text ${item.id}`
+    text.addEventListener('click', () => changeText(item.id))
+    row.append(tick, text)
+    if (!item.done) {
+      const grip = make('span', 'grip')
+      grip.title = 'Drag, or Ctrl+Up and Ctrl+Down'
+      grip.append(icon('grip', '0 0 5 28'))
+      row.append(grip)
+    } else if (item.repo !== shown && item.repo !== null) row.append(make('span', 'place', short(item.repo)))
+    return row
+  }
+
+  /** A line that opens. */
+  function makeGroup(key, name, list) {
+    const isOpen = opened.has(key)
+    const line = make('button', 'group')
+    line.append(icon('open'), make('span', 'name', name), make('span', 'count', list.length))
+    line.title = key === DONE ? '' : key ?? ''
+    line.setAttribute('aria-expanded', String(isOpen))
+    line.dataset.key = `group ${key}`
+    line.addEventListener('click', () => {
+      if (!opened.delete(key)) opened.add(key)
+      draw()
+    })
+    const rows = make('ul')
+    if (isOpen) rows.append(...list.map(makeRow))
+    const section = make('section')
+    section.append(line, rows)
+    if (isOpen && key === DONE) {
+      const clear = make('button', 'clear', 'Delete what is done')
+      clear.addEventListener('click', () => change((items) => items.filter(({ done }) => !done)))
+      section.append(clear)
+    }
+    return section
+  }
+
+  function drawTitle() {
+    $('name').textContent = short(shown)
+    $('name').title = shown ?? ''
+    $('go').hidden = now === shown
+    $('go').replaceChildren(icon('go'), make('span', '', short(now)))
+    $('go').title = now === null ? 'You are in no repository now' : `You are in ${short(now)} now`
+    $('go').setAttribute('aria-label', `${$('go').title}. Show what is there`)
+  }
+
+  function draw() {
+    drawField()
+    if (!items || !isPlaced || drag) return
+    if (editing) return arrange(editing.row)
+    // Only when there is something new, or it would take the keyboard away every time.
+    const state = JSON.stringify([items, shown, now, [...opened]])
+    if (state === drawn) return
+    drawn = state
+    const active = document.activeElement
+    const key = active?.dataset?.key
+    const ticks = () => [...document.querySelectorAll('[data-key^="tick "]')]
+    const place = ticks().indexOf(active)
+
+    const { here, others, done } = inGroups(items, shown)
+    $('here').replaceChildren(...here.map(makeRow))
+    $('others').replaceChildren(
+      ...others.map(([repo, list]) => makeGroup(repo, short(repo), list)),
+      ...(done.length > 0 ? [makeGroup(DONE, 'Done', done)] : []),
+    )
+    $('empty').hidden = here.length > 0
+    $('empty').textContent = `Nothing to do in ${short(shown)}.`
+    drawTitle()
+    // After ticking one off, to the next.
+    if (key && !active.isConnected) (document.querySelector(`[data-key="${CSS.escape(key)}"]`) ?? ticks()[Math.min(place, ticks().length - 1)])?.focus({ preventScroll: true })
+  }
+
+  /** Puts the rows around this one in order. It stays in the page itself, because somebody is typing in it. */
+  function arrange(row) {
+    const rows = new Map([...row.parentElement.children].map((other) => [other.dataset.id, other]))
+    const ids = items.map(({ id }) => id).filter((id) => rows.has(id))
+    const at = ids.indexOf(row.dataset.id)
+    // Moving a row takes the keyboard away from it, so only when there is something to move.
+    if (at < 0 || ids.join() === [...rows.keys()].filter((id) => ids.includes(id)).join()) return
+    for (const id of ids.slice(0, at)) row.before(rows.get(id))
+    row.after(...ids.slice(at + 1).map((id) => rows.get(id)))
+  }
+
+  /** To this place among the rows. Those, and not `items`, which can have got more from Claude while this one was dragged. */
+  function move(row, rows, to) {
+    const { id } = row.dataset
+    const beside = rows.filter((other) => other !== row).map((other) => other.dataset.id)
+    $('said').textContent = `Moved to ${to + 1} of ${beside.length + 1}`
+    return change((items) => moved(items, id, beside, to), true)
+  }
+
+  /** The pressed row comes loose. Until the drop only transforms change, so the places measured here stay right. */
+  function lift() {
+    const rows = [...drag.row.parentElement.children]
+    const from = rows.indexOf(drag.row)
+    Object.assign(drag, { isLoose: true, rows, from, to: from, spans: rows.map(({ offsetTop: top, offsetHeight: height }) => ({ top, height, middle: top + height / 2, bottom: top + height })) })
+    // Not at the press: the click would then go to the row, and not to its text.
+    drag.row.setPointerCapture(drag.pointer)
+    drag.row.classList.add('dragged')
+    document.documentElement.classList.add('sorting')
+    const mine = drag
+    const step = () => {
+      if (drag !== mine) return
+      scrollAtEdge()
+      carry()
+      requestAnimationFrame(step)
+    }
+    step()
+  }
+
+  function scrollAtEdge() {
+    const list = drag.row.parentElement.getBoundingClientRect()
+    const top = $('head').getBoundingClientRect().bottom
+    const below = drag.y - (innerHeight - EDGE)
+    const above = drag.y - (top + EDGE)
+    const over = below > 0 && list.bottom > innerHeight - 12 ? below : above < 0 && list.top < top ? above : 0
+    // Faster nearer to the edge, at most 12 pixels in a frame.
+    if (over !== 0) scrollBy(0, Math.sign(over) * Math.min(12, Math.ceil(Math.abs(over) / 4)))
+  }
+
+  function carry() {
+    const { row, rows, from, spans, start, y } = drag
+    const own = spans[from]
+    const by = Math.max(spans[0].top - own.top, Math.min(spans.at(-1).bottom - own.bottom, y + scrollY - start))
+    const isPassed = ({ middle }, at) => (at > from ? own.bottom + by > middle : at < from && own.top + by < middle)
+    drag.to = from + spans.filter((span, at) => at > from && isPassed(span, at)).length - spans.filter((span, at) => at < from && isPassed(span, at)).length
+    rows.forEach((other, at) => { other.style.transform = isPassed(spans[at], at) ? `translateY(${at > from ? -own.height : own.height}px)` : '' })
+    row.style.transform = `translateY(${by}px)`
+  }
+
+  function drop(isKept) {
+    if (isKept) carry()
+    const { row, rows, from, to } = drag
+    const { id } = row.dataset
+    const { top } = row.getBoundingClientRect()
+    drag = null
+    for (const other of rows) other.style.transform = ''
+    row.classList.remove('dragged')
+    document.documentElement.classList.remove('sorting')
+    if (isKept && to !== from) void move(row, rows, to)
+    else draw()
+    // The last bit to its place.
+    const placed = document.querySelector(`.item[data-id="${CSS.escape(id)}"]`)
+    const rest = placed ? top - placed.getBoundingClientRect().top : 0
+    if (rest !== 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) placed.animate({ transform: [`translateY(${rest}px)`, 'none'] }, 120)
+    follow()
+  }
+
+  /** To the repository where the user is. Not while something is being written or dragged, unless they ask for it. */
+  function follow(isAsked = false) {
+    if (isPlaced && (now === shown || (!isAsked && (editing || drag || isFilled())))) return drawTitle()
+    shown = now
+    // A text that was begun stays with the repository where it was begun.
+    if (!isFilled()) {
+      home = shown
+      isOut = false
+    }
+    opened.clear()
+    draw()
+    if (isPlaced) {
+      scrollTo(0, 0)
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) for (const part of [$('name'), document.querySelector('main')]) part.animate({ opacity: [0, 1] }, 140)
+    }
+    isPlaced = true
+    draw()
+  }
+
+  /** What Claude added, and Nox keeps until we say that we have it. */
+  let fromClaude = []
+  let isTaking = false
+  async function take() {
+    if (fromClaude.length === 0 || isTaking) return
+    isTaking = true
+    const todos = fromClaude
+    // Only once they are stored. Otherwise they stay with Nox, and the next look tries again.
+    if (await change((items) => received(items, todos))) await nox.tookTodos(todos.map(({ id }) => id)).catch(() => {})
+    isTaking = false
+    if (fromClaude !== todos) void take()
+  }
+
+  async function look() {
+    void take()
+    try {
+      const found = await last.then(read)
+      say('read')
+      if (waiting > 0) return
+      items = saved = found
+      draw()
+    } catch (error) {
+      say('read', 'Your list can’t be read right now.', error)
+    }
+  }
+
+  $('field').addEventListener('input', drawField)
+  $('field').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+    event.preventDefault()
+    void add()
+  })
+  function flip() {
+    isOut = home !== null && !isOut
+    drawField()
+    $('field').focus()
+  }
+  $('where').addEventListener('click', flip)
+  $('form').addEventListener('keydown', (event) => {
+    if (!event.altKey || event.code !== 'KeyN') return
+    event.preventDefault()
+    flip()
+  })
+  $('go').addEventListener('click', () => {
+    follow(true)
+    $('field').focus()
+  })
+
+  // Leaving a text that is being changed saves it. With the mouse only after the click: drawing the list in between would take
+  // away what was pressed.
+  let isPressed = false
+  let wasDragged = false
+  addEventListener('pointerdown', (event) => {
+    isPressed = true
+    const row = event.target.closest('.item:not(.done, .changing)')
+    if (!row || drag || event.button !== 0 || event.target.closest('.tick') || (event.pointerType === 'touch' && !event.target.closest('.grip'))) return
+    drag = { row, pointer: event.pointerId, start: event.clientY + scrollY, y: event.clientY, isLoose: false }
+  }, true)
+  addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointer) return
+    drag.y = event.clientY
+    if (!drag.isLoose && Math.abs(event.clientY + scrollY - drag.start) >= STILL) lift()
+  })
+  function letGo(isKept) {
+    isPressed = false
+    if (drag?.isLoose) {
+      wasDragged = true
+      drop(isKept)
+    }
+    drag = null
+    setTimeout(() => {
+      wasDragged = false
+      if (editing && document.activeElement !== editing.field) void editing.leave()
+      else draw()
+    })
+  }
+  addEventListener('pointerup', (event) => {
+    if (drag) drag.y = event.clientY
+    letGo(true)
+  }, true)
+  addEventListener('pointercancel', () => letGo(false), true)
+  addEventListener('lostpointercapture', () => { if (drag?.isLoose) letGo(false) }, true)
+  addEventListener('blur', () => { if (drag) letGo(false) })
+  addEventListener('click', (event) => { if (wasDragged) event.stopPropagation() }, true)
+  addEventListener('focusout', ({ target, relatedTarget }) => {
+    const was = editing
+    if (!was || isPressed || target !== was.field) return
+    // Once the keyboard is where it goes.
+    setTimeout(() => { if (editing === was && (document.activeElement !== was.field || !document.hasFocus())) void was.leave() })
+  })
+  addEventListener('keydown', (event) => {
+    if (drag?.isLoose) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Escape') drop(false)
+      return
+    }
+    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key]
+    const row = event.target.closest?.('.item:not(.done)')
+    if (!step || !row || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || event.isComposing) return
+    event.preventDefault()
+    const rows = [...row.parentElement.children]
+    const to = rows.indexOf(row) + step
+    if (to < 0 || to >= rows.length) return
+    void move(row, rows, to)
+    document.activeElement.scrollIntoView({ block: 'nearest' })
+  }, true)
+  nox.on('repository', (repository) => {
+    now = repository?.name ?? null
+    follow()
+  })
+  nox.on('todos', (todos) => {
+    fromClaude = todos
+    void take()
+  })
+  addEventListener('focus', look)
+  setInterval(look, LOOK_MS)
+  look()
+</script>
