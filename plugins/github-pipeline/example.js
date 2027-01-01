@@ -18,10 +18,10 @@ const BREAKS = 3
 const BREAKS_AFTER = 129
 
 /** `ago` is how many seconds ago it started. */
-const run = (id, branch, pull, title, who, [status, conclusion, ago], owner = 'me') => ({
+const run = (id, branch, pull, title, who, [status, conclusion, ago], owner = 'me', repository = 'me/app') => ({
   id, name: 'CI', workflow_id: 7, head_branch: branch, display_title: title, status, conclusion, run_attempt: 1,
-  run_started_at: iso(START - ago * 1000), actor: { login: who }, triggering_actor: { login: who },
-  head_repository: { full_name: `${owner}/app` }, pull_requests: pull ? [{ number: pull }] : [], event: 'push',
+  run_started_at: iso(START - ago * 1000), updated_at: iso(START - Math.max(0, ago - WHOLE) * 1000), repository: { full_name: repository }, actor: { login: who }, triggering_actor: { login: who },
+  head_repository: { full_name: `${owner}/${repository.split('/')[1]}` }, pull_requests: pull ? [{ number: pull }] : [], event: 'push',
 })
 
 const age = ({ run_started_at: from }) => (Date.now() - Date.parse(from)) / 1000
@@ -58,14 +58,21 @@ const pipelines = (own) => {
     run(17, 'main', null, 'Merge pull request #126', 'mei', ['completed', 'success', 5800]),
     run(16, 'main', null, 'Update the readme', 'zoe', ['completed', 'failure', 9000], 'zoe'),
   ]
-  const now = () => all.map((run) => (run.status === 'in_progress' && age(run) >= WHOLE ? { ...run, status: 'completed', conclusion: 'success' } : run))
+  const elsewhere = [
+    run(32, 'feat/tide-alerts', 14, 'Warn before low water', 'me', ['in_progress', null, 96], 'me', 'me/harbour-api'),
+    run(31, 'main', null, 'Merge pull request #13', 'me', ['completed', 'success', 7300], 'me', 'me/harbour-api'),
+    run(41, 'main', null, 'Add a page about moorings', 'me', ['completed', 'success', 420], 'me', 'me/docs'),
+  ]
+  const repositories = ['me/app', 'me/harbour-api', 'me/docs'].map((name) => ({ full_name: name, pushed_at: iso(START - 60_000), archived: false }))
+  const now = () => [...all, ...elsewhere].map((run) => (run.status === 'in_progress' && age(run) >= WHOLE ? { ...run, status: 'completed', conclusion: 'success' } : run))
   return {
     repository: { host: 'github.com', name: 'me/app', branch: 'fix/watch-renames' },
     connections: [{ name: 'github', host: 'github.com', login: 'ok' }],
     get(site, path) {
       if (path === '/user') return { login: 'me' }
+      if (path.startsWith('/user/repos')) return repositories
       const id = /runs\/(\d+)\/jobs/.exec(path)?.[1]
-      return id === undefined ? { workflow_runs: now() } : { jobs: jobsOf(now().find((run) => run.id === Number(id))) }
+      return id === undefined ? { workflow_runs: now().filter((run) => path.startsWith(`/repos/${run.repository.full_name}/`)) } : { jobs: jobsOf(now().find((run) => run.id === Number(id))) }
     },
   }
 }

@@ -17,6 +17,7 @@
   .line .name { font: 12px/16px var(--mono-font) }
   .time { flex: none; font: 12px/16px var(--mono-font); font-variant-numeric: tabular-nums }
   .other .name, .other .time, .job .time, .steps, .muted { color: var(--muted) }
+  h2 { margin: 0; padding: 12px 8px 4px; color: var(--muted); font-size: 12px; font-weight: normal }
   [data-state='failure'] > .sign, [data-state='failure'] > .time { color: var(--danger) }
   [data-state='success'] > .sign { color: var(--done) }
   [data-state='running'] > .sign { color: var(--accent) }
@@ -70,15 +71,16 @@
 
 <p id="note" class="muted" role="status">Looking for a pipeline…</p>
 <main id="lines"></main>
+<section id="others" aria-label="Other repositories"></section>
 <button id="log-in" hidden>Log in…</button>
 
 <script src="./choose.js"></script>
 <script src="./progress.js"></script>
 <script>
   // While nothing runs, and while something does. Milliseconds. Nox allows 60 requests a minute: with all of these there
-  // are at most 45, and those for what is done, which are asked once.
+  // are at most 30, and those for what is done, which are asked once. The other repositories get MAX_ELSEWHERE.
   const IDLE_MS = 20_000
-  const BUSY_MS = 6_000
+  const BUSY_MS = 8_000
   /** How old the jobs of a line that isn't open, and isn't the one that the panel is about, may get. */
   const OTHERS_MS = 17_000
   const MAX_LINES = 5
@@ -86,13 +88,23 @@
   const DONE_MS = 30_000
   /** Answers that take less long than this get no loading line: it would be gone before you can read it. */
   const LOADING_MS = 200
+  /** How often to look in the other repositories, and how old the jobs there may get of a line that isn't open. Milliseconds. */
+  const ELSEWHERE_MS = 10_000
+  const ELSEWHERE_JOBS_MS = 18_000
+  /** How often to ask which repositories there are, and where somebody pushed. Milliseconds. */
+  const LIST_MS = 20_000
+  /** Requests in a minute for the other repositories. */
+  const MAX_ELSEWHERE = 24
+  /** How many of those stay free for what runs, when we look where nothing seems to happen. */
+  const FOR_BUSY = 6
   const SIGNS = { running: '●', waiting: '○', success: '✓', failure: '✗', skipped: '–' }
 
   const $ = (id) => document.getElementById(id)
   let repository = null
   let github = null
-  /** The name of the user on GitHub. */
+  /** The name of the user on GitHub, and the question for it. */
   let me = null
+  let askingMe = null
   /** The id of the run that we last saw running, and when we first saw that that one was done. */
   let seen = null
   let doneAt = 0
@@ -103,14 +115,26 @@
   let round = 0
   /** Of each run that is shown or compared with: its jobs, when we asked, and whether they can still change. */
   let known = new Map()
+  /** The runs in there of the repository that the user is in. */
+  let wantedHere = []
 
-  /** The runs that are shown, and each with its `jobs` and how long it usually takes. */
+  /** The runs that are shown, and each with its `jobs` and how long it usually takes: of the repository that the user is in, and of
+      the others. */
   let lines = []
+  let others = []
+  /** See updateRepositories. */
+  let repositories = new Map()
+  let listedAt = 0
+  let othersTimer
+  /** When we asked something for the other repositories, in the last minute. Nox counts on when this page starts again, as it
+      does when the panel opens, so the first minute gets less. */
+  let spent = Array(10).fill(Date.now())
   /** The line (lineOf) and the name of the job that are open. One of each, so that the panel stays short. */
   let openLine = null
   let openJob = null
-  let drawn = ''
-  /** What changes each second, without making the lines again. */
+  /** What was made for each of the two lists, and what changes in there each second, without making the lines again. */
+  const drawn = { lines: { shape: '', live: [] }, others: { shape: '', live: [] } }
+  /** That of the list that is being made. */
   let live = []
   /** The line about our own requests, while there is nothing yet of the repository that the user went to. */
   let loading = null
@@ -162,12 +186,22 @@
 
   const usually = (job) => (job.usual === null ? '' : `, usually ${clock(job.usual)}`)
 
-  function lineRow(line, find) {
+  /** One in another repository has the name of that in front. */
+  function nameIn(run, all, isElsewhere) {
+    const branch = nameOf(run, all.map(({ run }) => run), { name: repositoryOf(run) })
+    if (!isElsewhere) return named(branch)
+    const name = named(`${repositoryOf(run).split('/')[1]} `)
+    name.title = `${repositoryOf(run)} ${branch}`
+    name.append(make('span', 'muted', branch))
+    return name
+  }
+
+  function lineRow(line, find, all, isElsewhere) {
     const { run, jobs } = line
     const key = lineOf(run)
     const isOpen = openLine === key
     const state = stateOf(run)
-    const row = button(isYours(run, repository, me) ? 'line' : 'line other', state, `line ${key}`, isOpen, () => {
+    const row = button(isElsewhere || isYours(run, repository, me) ? 'line' : 'line other', state, `line ${key}`, isOpen, () => {
       openLine = isOpen ? null : key
       openJob = null
       draw()
@@ -186,8 +220,7 @@
       empty.style.flex = '1'
       track.append(empty)
     }
-    const name = nameOf(run, lines.map(({ run }) => run), repository)
-    row.append(make('span', 'sign', SIGNS[state]), named(name), liveText('time', (now) => wordsFor(find().run, find().whole, now)), track)
+    row.append(make('span', 'sign', SIGNS[state]), nameIn(run, all, isElsewhere), liveText('time', (now) => wordsFor(find().run, find().whole, now)), track)
     return row
   }
 
@@ -235,7 +268,7 @@
       const last = Math.max(...jobs.map(({ completed_at: at }) => Date.parse(at)).filter(Number.isFinite))
       const isDone = run.status === 'completed'
       const time = isDone && !Number.isFinite(last) ? 0 : took({ started_at: run.run_started_at }, isDone ? last : now)
-      const by = isYours(run, repository, me) ? '' : ` · ${(run.triggering_actor ?? run.actor)?.login ?? 'somebody'}`
+      const by = isMine(run, me) || repository && isHere(run, repository) ? '' : ` · ${(run.triggering_actor ?? run.actor)?.login ?? 'somebody'}`
       return stateOf(run) === 'waiting' ? `Waits for a machine${by}`
         : `${isDone ? 'Took' : 'Busy for'} ${clock(time)}${whole === null ? '' : `, usually ${clock(whole)}`}${by}`
     }))
@@ -276,33 +309,44 @@
       }))
       list.append(row, ...(isOpen ? [stepList(job, findJob, longest)] : []))
     }
-    const open = button('open', '', 'open', null, () => nox.openPage('github', `/${repository.name}/actions/runs/${run.id}`))
+    const open = button('open', '', 'open', null, () => nox.openPage('github', `/${repositoryOf(run)}/actions/runs/${run.id}`))
     open.textContent = 'Open in GitHub'
     box.append(list, open)
     return box
   }
 
   function draw() {
-    const shape = JSON.stringify([openLine, openJob, me, repository, lines.map(({ run, jobs, whole }) =>
-      [run.id, run.status, run.conclusion, run.display_title, whole, jobs.map((job) =>
-        [job.name, job.usual, job.status, job.conclusion, job.name === openJob && job.steps?.map((step) => [step.name, stateOf(step)])])])])
-    if (shape !== drawn) {
-      drawn = shape
-      live = []
-      // Only when the user is in here: a panel that takes the keyboard from a terminal is stopped by Nox.
-      const focused = document.hasFocus() ? document.activeElement?.dataset.key : undefined
-      $('lines').replaceChildren(...lines.flatMap((line, i) => {
-        const find = () => lines[i]
-        return lineOf(line.run) === openLine ? [lineRow(line, find), details(line, find)] : [lineRow(line, find)]
-      }))
-      if (focused) [...document.querySelectorAll('[data-key]')].find(({ dataset }) => dataset.key === focused)?.focus({ preventScroll: true })
-    }
+    others = github?.login === 'ok' ? elsewhere().map(withJobs) : []
+    drawList('lines', () => lines)
+    drawList('others', () => others)
     tick()
+  }
+
+  /** `read` gives the lines as they are now. */
+  function drawList(id, read) {
+    const list = read()
+    const isElsewhere = id === 'others'
+    // Only when it is in here: while the other list loads, a click in this one must not make that one again.
+    const open = list.some(({ run }) => lineOf(run) === openLine) ? [openLine, openJob] : []
+    const shape = JSON.stringify([open, me, repository, list.map(({ run, jobs, whole }) =>
+      [run.id, run.status, run.conclusion, run.display_title, whole, jobs.map((job) =>
+        [job.name, job.usual, job.status, job.conclusion, job.name === open[1] && job.steps?.map((step) => [step.name, stateOf(step)])])])])
+    if (shape === drawn[id].shape) return
+    live = []
+    drawn[id] = { shape, live }
+    // Only when the user is in here: a panel that takes the keyboard from a terminal is stopped by Nox.
+    const focused = document.hasFocus() && $(id).contains(document.activeElement) ? document.activeElement.dataset.key : undefined
+    $(id).replaceChildren(...(isElsewhere && list.length ? [make('h2', '', 'Other repositories')] : []), ...list.flatMap((line, i) => {
+      const find = () => read()[i]
+      const row = lineRow(line, find, list, isElsewhere)
+      return lineOf(line.run) === openLine ? [row, details(line, find)] : [row]
+    }))
+    if (focused) [...$(id).querySelectorAll('[data-key]')].find(({ dataset }) => dataset.key === focused)?.focus({ preventScroll: true })
   }
 
   function tick() {
     const now = Date.now()
-    for (const update of live) update(now)
+    for (const { live } of Object.values(drawn)) for (const update of live) update(now)
   }
 
   /** Shows how far we are with another repository, as a line like those of the pipelines. next() takes it away. */
@@ -338,14 +382,84 @@
     }))
   }
 
-  /** Asks for the jobs of a run, unless we know them and they can't change, or are younger than `maxAge`. */
-  async function jobsOf(run, maxAge) {
+  /** Whether we know the jobs of a run, and they can't change or are younger than `maxAge`. */
+  function isKnown(run, maxAge) {
     const last = known.get(run.id)
-    const attempt = run.run_attempt ?? 1
-    if (last?.attempt === attempt && (last.isFinal || Date.now() - last.at < maxAge && run.status !== 'completed')) return last.jobs
-    const { jobs } = await nox.get('github', `/repos/${repository.name}/actions/runs/${run.id}/jobs?per_page=100`)
-    known.set(run.id, { jobs, attempt, at: Date.now(), isFinal: run.status === 'completed' })
-    return jobs
+    return last?.attempt === (run.run_attempt ?? 1) && (last.isFinal || Date.now() - last.at < maxAge && run.status !== 'completed')
+  }
+
+  async function askJobs(run, maxAge) {
+    if (isKnown(run, maxAge)) return
+    const { jobs } = await nox.get('github', `/repos/${repositoryOf(run)}/actions/runs/${run.id}/jobs?per_page=100`)
+    known.set(run.id, { jobs, attempt: run.run_attempt ?? 1, at: Date.now(), isFinal: run.status === 'completed' })
+  }
+
+  /** A line of the panel. `runs` are those of its repository, to compare with. */
+  function withJobs({ run, runs }) {
+    const example = findExample(runs, run.workflow_id)
+    const jobs = known.get(example?.id)?.jobs ?? []
+    return { run, jobs: allJobs(run, known.get(run.id)?.jobs ?? [], jobs), whole: wholeOf(example, jobs) }
+  }
+
+  /** What to ask the jobs of, for these lines. */
+  const wantedFor = (chosen) => [...new Set([...chosen.map(({ run }) => run), ...chosen.map(({ run, runs }) => findExample(runs, run.workflow_id))].filter(Boolean))]
+
+  /** Forgets the jobs that no line needs. */
+  function forgetJobs() {
+    const ids = new Set([...wantedHere, ...wantedFor(elsewhere())].map(({ id }) => id))
+    known = new Map([...known].filter(([id]) => ids.has(id)))
+  }
+
+  /** Only decides what is the user's, so the panel works without it. */
+  const askMe = () => (askingMe ??= nox.get('github', '/user').then(({ login }) => { me = login }, () => { askingMe = null }))
+
+  const isCurrentRepository = (name) => repository?.host === github?.host && repository?.name.toLowerCase() === name.toLowerCase()
+
+  /** The runs to show of the other repositories, each with all `runs` of its own one. */
+  function elsewhere() {
+    const all = [...repositories.values()].filter(({ name }) => !isCurrentRepository(name))
+    const runsOf = new Map(all.flatMap(({ runs }) => runs.map((run) => [run, runs])))
+    return chooseOthers([...runsOf.keys()], me, Date.now()).map((run) => ({ run, runs: runsOf.get(run) }))
+  }
+
+  /** Whether the other repositories may ask one more, with `free` left after it. */
+  function spend(free = 0) {
+    spent = spent.filter((at) => Date.now() - at < 60_000)
+    if (spent.length + free >= MAX_ELSEWHERE) return false
+    spent.push(Date.now())
+    return true
+  }
+
+  /** What doesn't fit in this minute comes in a later round, and so does what GitHub refuses, such as a repository without Actions. */
+  async function askElsewhere() {
+    const login = github
+    await askMe()
+    if (Date.now() - listedAt >= LIST_MS && spend()) {
+      listedAt = Date.now()
+      const list = await nox.get('github', '/user/repos?sort=pushed&per_page=20').catch(() => null)
+      // The user can have logged in as somebody else.
+      if (github !== login) return
+      if (list) repositories = updateRepositories(repositories, list, Date.now())
+    }
+    const now = Date.now()
+    const due = chooseDue([...repositories.values()].filter(({ name }) => !isCurrentRepository(name)), now)
+    await Promise.allSettled(due.filter((one) => spend(isHot(one, now) ? 0 : FOR_BUSY)).map(async (one) => {
+      one.askedAt = now
+      const { workflow_runs: runs } = await nox.get('github', `/repos/${one.name}/actions/runs?per_page=20`)
+      keepRuns(one, runs, Date.now())
+    }))
+    const ageOf = (run) => (lineOf(run) === openLine ? 0 : ELSEWHERE_JOBS_MS)
+    await Promise.allSettled(wantedFor(elsewhere()).filter((run) => !isKnown(run, ageOf(run)) && spend()).map((run) => askJobs(run, ageOf(run))))
+  }
+
+  async function lookElsewhere() {
+    // Without a width nobody sees us: the panel is closed, or in another tab. It never opens for another repository.
+    if (github?.login === 'ok' && innerWidth > 0) await askElsewhere()
+    forgetJobs()
+    draw()
+    // Two of these can be busy at once, and one timer is enough.
+    clearTimeout(othersTimer)
+    othersTimer = setTimeout(lookElsewhere, ELSEWHERE_MS)
   }
 
   /** Gives how long to wait for the next look. */
@@ -360,14 +474,16 @@
       return IDLE_MS
     }
     progress()
-    // Only decides which run comes first, so the panel works without it.
-    me ??= await nox.get('github', '/user').then(({ login }) => login, () => null)
+    await askMe()
     // Of all branches: with worktrees the pipeline often runs for another one than you are in.
     const { workflow_runs: runs } = await nox.get('github', `/repos/${repository.name}/actions/runs?per_page=30`)
     if (!isCurrent()) return IDLE_MS
-    // One that failed stays, because you will want to look at it.
+    // For when the user goes to another one, and this is one of the others.
+    const one = repositories.get(repository.name.toLowerCase())
+    if (one) keepRuns(one, runs, Date.now())
+    // One that failed stays, because you will want to look at it. And so does the panel while it shows something else that runs.
     const isOver = doneAt > 0 && Date.now() - doneAt >= DONE_MS
-    if (isOver && wentWell) {
+    if (isOver && wentWell && others.every(({ run }) => run.status === 'completed')) {
       wentWell = false
       void nox.hide()
     }
@@ -386,29 +502,25 @@
       doneAt = Date.now()
       wentWell = stateOf(run) === 'success'
     }
-    const shown = chooseLines(runs, repository, [lineOf(run), openLine], MAX_LINES)
-    const examples = new Map(shown.map(({ workflow_id: workflow }) => [workflow, findExample(runs, workflow)]))
-    const wanted = new Set([...shown, ...examples.values()].filter(Boolean))
+    const shown = chooseLines(runs, repository, [lineOf(run), openLine], MAX_LINES).map((run) => ({ run, runs }))
+    const wanted = wantedFor(shown)
+    // Before we ask, or a look at the other repositories that ends meanwhile forgets the answers.
+    wantedHere = wanted
     let answered = 0
-    progress(answered, wanted.size)
+    progress(answered, wanted.length)
     // One after the other would take seconds. Without the jobs of one line the others are still worth showing.
-    const answers = await Promise.allSettled([...wanted].map((one) =>
-      jobsOf(one, one === run || lineOf(one) === openLine ? 0 : OTHERS_MS)
-        .finally(() => isCurrent() && progress(++answered, wanted.size))))
+    const answers = await Promise.allSettled(wanted.map((one) =>
+      askJobs(one, one === run || lineOf(one) === openLine ? 0 : OTHERS_MS)
+        .finally(() => isCurrent() && progress(++answered, wanted.length))))
     if (!isCurrent()) return IDLE_MS
     const refused = answers.find(({ status }) => status === 'rejected')
     if (refused && answers.every(({ status }) => status === 'rejected')) throw refused.reason
-    const ids = new Set([...wanted].map(({ id }) => id))
-    known = new Map([...known].filter(([id]) => ids.has(id)))
-    lines = shown.map((run) => {
-      const example = examples.get(run.workflow_id)
-      const jobs = known.get(example?.id)?.jobs ?? []
-      return { run, jobs: allJobs(run, known.get(run.id)?.jobs ?? [], jobs), whole: wholeOf(example, jobs) }
-    })
+    forgetJobs()
+    lines = shown.map(withJobs)
     $('note').hidden = true
     $('log-in').hidden = true
     draw()
-    return wentWell || shown.some(({ status }) => status !== 'completed') ? BUSY_MS : IDLE_MS
+    return wentWell || shown.some(({ run }) => run.status !== 'completed') ? BUSY_MS : IDLE_MS
   }
 
   async function next() {
@@ -445,8 +557,9 @@
       wentWell = false
       openLine = null
       openJob = null
-      known.clear()
       if (now) load()
+      // The one that we came from is one of the others now.
+      void lookElsewhere()
     } else if (now && !loading) {
       // In the order of chooseLines at once, and not only when GitHub has answered.
       lines = lines.toSorted((a, b) => isHere(b.run, now) - isHere(a.run, now) || b.run.id - a.run.id)
@@ -458,8 +571,14 @@
     github = connections.find(({ name }) => name === 'github') ?? null
     // The user can have logged in as somebody else.
     me = null
+    askingMe = null
+    repositories = new Map()
+    listedAt = 0
     void next()
+    void lookElsewhere()
   })
+  // The panel is seen again.
+  addEventListener('resize', () => { if (innerWidth > 0 && Date.now() - listedAt >= LIST_MS) void lookElsewhere() })
   $('log-in').addEventListener('click', () => nox.logIn('github'))
   setInterval(tick, 1000)
 </script>

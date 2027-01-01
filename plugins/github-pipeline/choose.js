@@ -46,3 +46,60 @@ function nameOf(run, lines, { name }) {
   const hasMore = lines.some((other) => other !== run && other.head_branch === run.head_branch && other.head_repository?.full_name === from)
   return `${owner}${branch}${hasMore ? ` · ${run.name}` : ''}`
 }
+
+/** The repository that the run is in, as `owner/name`. Its branch can be in another one: a fork. */
+const repositoryOf = (run) => run.repository.full_name
+
+/** How long one that ended stays among the other repositories, so that you see how it went. Milliseconds. */
+const RECENT_MS = 10 * 60_000
+/** One that is older than this runs no more: it waits for a person, or for a machine that never comes. Milliseconds. */
+const STALE_MS = 24 * 60 * 60_000
+
+/**
+ * What to show of the repositories that the user isn't in: the newest run of each line, while it runs and shortly after. Only
+ * what the user started and what runs in a repository of their own: in one that is shared, somebody else's pipeline always
+ * runs. The last one that started is first. `now` is in milliseconds.
+ */
+function chooseOthers(runs, me, now) {
+  const isOwn = (run) => me !== null && repositoryOf(run).split('/')[0].toLowerCase() === me.toLowerCase()
+  const isNow = (run) => (run.status === 'completed' ? now - Date.parse(run.updated_at) < RECENT_MS : now - Date.parse(run.run_started_at) < STALE_MS)
+  const mine = runs.filter((run) => isMine(run, me) || isOwn(run))
+  return mine.filter((run, i) => mine.findIndex((other) => lineOf(other) === lineOf(run)) === i).filter(isNow)
+    .toSorted((a, b) => Date.parse(b.run_started_at) - Date.parse(a.run_started_at))
+}
+
+/** How often to ask a repository for its runs while something can be going on there, and how long after a push that is. Milliseconds. */
+const HOT_MS = 18_000
+const HOT_FOR_MS = 90_000
+/** The same for the rest. That finds what started without a push: by hand, or by the clock. */
+const COLD_MS = 5 * 60_000
+
+/**
+ * The repositories to look in, by their name in small letters. `list` is the answer of GitHub, which says of each when somebody
+ * pushed to it last. So one request for that list tells where a pipeline may have started.
+ */
+function updateRepositories(known, list, now) {
+  const isBusy = ({ runs }) => runs.some(({ status }) => status !== 'completed')
+  const listed = list.filter(({ archived }) => !archived).map(({ full_name: name, pushed_at: pushed }) => {
+    const last = known.get(name.toLowerCase())
+    if (last?.pushed === pushed) return last
+    const isNew = last !== undefined || now - Date.parse(pushed) < RECENT_MS
+    return { name, pushed, runs: last?.runs ?? [], askedAt: 0, hotUntil: isNew ? now + HOT_FOR_MS : 0 }
+  })
+  // One can drop off the list while its pipeline still runs.
+  const names = new Set(listed.map(({ name }) => name))
+  return new Map([...listed, ...[...known.values()].filter((one) => isBusy(one) && !names.has(one.name))].map((one) => [one.name.toLowerCase(), one]))
+}
+
+/** Keeps what GitHub answered. What runs can be followed by another one without a push, so it stays hot for a while. */
+function keepRuns(one, runs, now) {
+  one.runs = runs
+  one.askedAt = now
+  if (runs.some((run) => run.status !== 'completed' && now - Date.parse(run.run_started_at) < STALE_MS)) one.hotUntil = now + HOT_FOR_MS
+}
+
+const isHot = ({ hotUntil }, now) => now < hotUntil
+
+/** Those to ask for their runs now, the most urgent first. */
+const chooseDue = (repositories, now) => repositories.filter((one) => now - one.askedAt >= (isHot(one, now) ? HOT_MS : COLD_MS))
+  .toSorted((a, b) => isHot(b, now) - isHot(a, now) || Date.parse(b.pushed) - Date.parse(a.pushed))
