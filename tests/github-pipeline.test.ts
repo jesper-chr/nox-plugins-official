@@ -15,7 +15,11 @@ interface Run {
   conclusion?: string | null
   run_attempt?: number
   run_started_at?: string
+  updated_at?: string
+  repository?: { full_name: string }
 }
+interface Listed { full_name: string; pushed_at: string; archived: boolean }
+interface Repository { name: string; pushed: string; runs: Run[]; askedAt: number; hotUntil: number }
 interface Here { name: string; branch: string | null }
 interface Job {
   name: string
@@ -28,13 +32,17 @@ interface Job {
 
 // Plain scripts, as the panel loads them.
 const read = (name: string) => readFileSync(join(import.meta.dirname, '../plugins/github-pipeline', name), 'utf8')
-const { chooseRun, isYours, chooseLines, lineOf, nameOf, stateOf, findExample, wholeOf, allJobs, widthsOf, partOf, wordsFor } = runInNewContext(
+const { chooseRun, isYours, chooseLines, chooseOthers, updateRepositories, keepRuns, chooseDue, lineOf, nameOf, stateOf, findExample, wholeOf, allJobs, widthsOf, partOf, wordsFor } = runInNewContext(
   `${read('choose.js')}; ${read('progress.js')}
-  ({ chooseRun, isYours, chooseLines, lineOf, nameOf, stateOf, findExample, wholeOf, allJobs, widthsOf, partOf, wordsFor })`,
+  ({ chooseRun, isYours, chooseLines, chooseOthers, updateRepositories, keepRuns, chooseDue, lineOf, nameOf, stateOf, findExample, wholeOf, allJobs, widthsOf, partOf, wordsFor })`,
 ) as {
   chooseRun: (runs: Run[], repository: Here, me: string | null, seen: number | null, isFresh?: boolean) => Run | null
   isYours: (run: Run, repository: Here, me: string | null) => boolean
   chooseLines: (runs: Run[], repository: Here, keep: string[], max: number) => Run[]
+  chooseOthers: (runs: Run[], me: string | null, now: number) => Run[]
+  updateRepositories: (known: Map<string, Repository>, list: Listed[], now: number) => Map<string, Repository>
+  keepRuns: (one: Repository, runs: Run[], now: number) => void
+  chooseDue: (repositories: Repository[], now: number) => Repository[]
   lineOf: (run: Run) => string
   nameOf: (run: Run, lines: Run[], repository: Here) => string
   stateOf: (what: { status: string; conclusion?: string | null }) => string
@@ -156,4 +164,53 @@ test('the end of a line says how it went, or how long it still takes', () => {
   assert.equal(wordsFor(run(1, 'main', 'queued'), 280, now), 'waiting')
   assert.equal(wordsFor({ ...run(1, 'main'), conclusion: 'timed_out' }, 280, now), 'failed')
   assert.equal(wordsFor({ ...run(1, 'main'), conclusion: 'cancelled' }, 280, now), 'cancelled')
+})
+
+const MINUTE = 60
+/** In another repository. `from` and `to` in seconds, as in `at`. */
+const away = (id: number, repository: string, by: string, from: number, to: number | null = null, branch = 'main'): Run => ({
+  ...run(id, branch, to === null ? 'in_progress' : 'completed', by, repository), repository: { full_name: repository },
+  run_started_at: at(from), updated_at: at(to ?? from),
+})
+
+test('of the other repositories you see what you started and what is yours, and not what somebody else runs in a shared one', () => {
+  const now = Date.parse(at(60 * MINUTE))
+  const runs = [away(4, 'me/site', 'bot', 3000), away(3, 'team/api', 'me', 3100), away(2, 'team/api', 'other', 3200, null, 'theirs'), away(1, 'Me/old', 'other', 3300)]
+  assert.deepEqual(ids(chooseOthers(runs, 'me', now)), [1, 3, 4])
+  assert.deepEqual(ids(chooseOthers(runs, null, now)), [])
+})
+
+test('in the other repositories one that ended stays for ten minutes, and one that waits for days is left out', () => {
+  const runs = [away(3, 'me/a', 'me', 0, 5 * MINUTE), away(2, 'me/a', 'me', 0, 3 * MINUTE), away(1, 'me/b', 'me', 1)]
+  assert.deepEqual(ids(chooseOthers(runs, 'me', Date.parse(at(14 * MINUTE)))), [1, 3])
+  // The older one of the same branch doesn't come in its place.
+  assert.deepEqual(ids(chooseOthers(runs, 'me', Date.parse(at(16 * MINUTE)))), [1])
+  assert.deepEqual(ids(chooseOthers(runs, 'me', Date.parse(at(25 * 60 * MINUTE)))), [])
+})
+
+const listed = (name: string, pushed: number, archived = false): Listed => ({ full_name: name, pushed_at: at(pushed), archived })
+const names = (repositories: Repository[]) => [...repositories].map(({ name }) => name)
+
+test('a repository is asked for its runs after a push, and otherwise every five minutes', () => {
+  const start = Date.parse(at(60 * MINUTE))
+  let known = updateRepositories(new Map(), [listed('me/new', 59 * MINUTE), listed('me/Old', 0), listed('me/gone', 0, true)], start)
+  const due = (now: number) => names(chooseDue([...known.values()], now))
+  assert.deepEqual(due(start), ['me/new', 'me/Old'])
+  for (const one of known.values()) keepRuns(one, [], start)
+  assert.deepEqual(due(start + 10_000), [])
+  assert.deepEqual(due(start + 20_000), ['me/new'])
+  assert.deepEqual(due(start + 200_000), [])
+  assert.deepEqual(due(start + 300_000), ['me/new', 'me/Old'])
+  known = updateRepositories(known, [listed('me/Old', 61 * MINUTE), listed('me/new', 59 * MINUTE)], start + 65_000)
+  assert.deepEqual(due(start + 200_000)[0], 'me/Old')
+})
+
+test('a repository whose pipeline runs is asked often, also when it drops off the list', () => {
+  const start = Date.parse(at(60 * MINUTE))
+  const known = updateRepositories(new Map(), [listed('me/a', 0), listed('me/b', 0)], start)
+  keepRuns(known.get('me/a')!, [away(1, 'me/a', 'me', 60 * MINUTE)], start)
+  keepRuns(known.get('me/b')!, [], start)
+  const later = updateRepositories(known, [listed('me/c', 0)], start + 20_000)
+  assert.deepEqual([...later.keys()], ['me/c', 'me/a'])
+  assert.deepEqual(names(chooseDue([...later.values()], start + 20_000)), ['me/a', 'me/c'])
 })

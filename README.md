@@ -5,7 +5,7 @@ in this repository are under **Browse** in Nox: Settings, Plugins.
 
 | Folder | What it shows |
 | --- | --- |
-| [github-pipeline](plugins/github-pipeline) | The pipelines of your repository, a line for each branch |
+| [github-pipeline](plugins/github-pipeline) | The pipelines of the repository you are in, a line for each branch, and what runs in your others |
 | [rose-pine](plugins/rose-pine) | A theme: dark, with soft pine, rose and gold |
 | [todo](plugins/todo) | What you still have to do, for each repository, in your own order |
 
